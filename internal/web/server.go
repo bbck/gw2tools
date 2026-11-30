@@ -169,7 +169,10 @@ func (s *Server) refreshOrders(ctx context.Context, cat wardrobe.Catalog) error 
 	start := s.now()
 	u, err := wardrobe.RefreshOrders(ctx, s.api, cat, start)
 	if err == nil {
-		err = s.store.SaveOrders(ctx, u)
+		// Saving clears the last error, so a ties error is recorded after it.
+		if err = s.store.SaveOrders(ctx, u); err == nil {
+			err = u.TiesErr
+		}
 	}
 	if err != nil {
 		s.recordError(ctx, s.store.SetOrdersError, err)
@@ -189,7 +192,7 @@ func (s *Server) refreshPrices(ctx context.Context, cat wardrobe.Catalog, snap w
 	}
 	ids, keep := wardrobe.PriceCandidates(cat, snap)
 	s.log.Info("refreshing prices", "items", len(ids), "requests", gw2.Requests(len(ids)))
-	prices, err := wardrobe.RefreshPrices(ctx, s.api, ids)
+	prices, err := wardrobe.FetchPrices(ctx, s.api, ids)
 	if err == nil {
 		err = s.store.SavePrices(ctx, keep, prices, start)
 	}

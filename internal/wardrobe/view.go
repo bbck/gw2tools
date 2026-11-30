@@ -5,7 +5,8 @@ import (
 	"slices"
 )
 
-// Status is where one of our buy orders stands against the order book.
+// Status is where one of our buy orders stands against the item's top bid
+// (Price.BuyPrice). The order book is only used to tell "top" from "tied".
 type Status int
 
 const (

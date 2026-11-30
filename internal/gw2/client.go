@@ -86,9 +86,8 @@ type PriceSide struct {
 }
 
 type Listing struct {
-	ID    int            `json:"id"`
-	Buys  []ListingEntry `json:"buys"`
-	Sells []ListingEntry `json:"sells"`
+	ID   int            `json:"id"`
+	Buys []ListingEntry `json:"buys"`
 }
 
 type ListingEntry struct {
@@ -253,7 +252,7 @@ func (c *Client) Prices(ctx context.Context, ids []int) ([]Price, error) {
 	return getBatched[Price](ctx, c, "/v2/commerce/prices", ids)
 }
 
-// Listings returns the full order book. Ids the API does not know are skipped.
+// Listings returns the buy side of the order book. Ids the API does not know are skipped.
 func (c *Client) Listings(ctx context.Context, ids []int) ([]Listing, error) {
 	return getBatched[Listing](ctx, c, "/v2/commerce/listings", ids)
 }

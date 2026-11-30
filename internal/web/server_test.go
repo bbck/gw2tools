@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,11 +20,12 @@ import (
 
 type fakeAPI struct {
 	skinCalls  int
-	priceCalls int
-	priceIDs   []int
+	priced     map[int]int // price requests per item, including failed ones
 	ownedSkins []int
-	failPrices bool
+	failPrice  int // fail price requests that include this item
 	delivery   []gw2.DeliveryItem
+	listings   map[int]gw2.Listing
+	listingErr error
 	chestCalls int
 	failChest  bool
 }
@@ -36,16 +38,12 @@ func (f *fakeAPI) ChestSets(context.Context) ([]string, error) {
 	return []string{"Flame & Cape"}, nil
 }
 
-var (
-	fakePrices = map[int]gw2.Price{
-		20: {ID: 20, Buys: gw2.PriceSide{UnitPrice: 20, Quantity: 4}, Sells: gw2.PriceSide{UnitPrice: 30, Quantity: 1}},
-	}
-	fakeListings = map[int]gw2.Listing{
-		10: {ID: 10, Buys: []gw2.ListingEntry{{UnitPrice: 150, Quantity: 4}}, Sells: []gw2.ListingEntry{{UnitPrice: 12345, Quantity: 1}}},
-		30: {ID: 30, Buys: []gw2.ListingEntry{{UnitPrice: 99, Quantity: 1}}, Sells: []gw2.ListingEntry{{UnitPrice: 200, Quantity: 1}}},
-		60: {ID: 60, Buys: []gw2.ListingEntry{{UnitPrice: 900, Quantity: 1}}, Sells: []gw2.ListingEntry{{UnitPrice: 2000, Quantity: 1}}},
-	}
-)
+var fakePrices = map[int]gw2.Price{
+	10: {ID: 10, Buys: gw2.PriceSide{UnitPrice: 150, Quantity: 4}, Sells: gw2.PriceSide{UnitPrice: 12345, Quantity: 1}},
+	30: {ID: 30, Buys: gw2.PriceSide{UnitPrice: 99, Quantity: 1}, Sells: gw2.PriceSide{UnitPrice: 200, Quantity: 1}},
+	60: {ID: 60, Buys: gw2.PriceSide{UnitPrice: 900, Quantity: 1}, Sells: gw2.PriceSide{UnitPrice: 2000, Quantity: 1}},
+	20: {ID: 20, Buys: gw2.PriceSide{UnitPrice: 20, Quantity: 4}, Sells: gw2.PriceSide{UnitPrice: 30, Quantity: 1}},
+}
 
 // pick returns the entries of m for the requested ids, like a batched API lookup.
 func pick[T any](m map[int]T, ids []int) []T {
@@ -82,17 +80,24 @@ func (f *fakeAPI) CurrentBuys(context.Context) ([]gw2.Transaction, error) {
 
 func (f *fakeAPI) Delivery(context.Context) ([]gw2.DeliveryItem, error) { return f.delivery, nil }
 
+// Prices serves both refreshes: each tick asks for the items with orders, and the
+// hourly prices refresh for the rest. With the seeded catalogue, that's only item 20.
 func (f *fakeAPI) Prices(_ context.Context, ids []int) ([]gw2.Price, error) {
-	f.priceCalls++
-	f.priceIDs = ids
-	if f.failPrices {
+	for _, id := range ids {
+		f.priced[id]++
+	}
+	if slices.Contains(ids, f.failPrice) {
 		return nil, errors.New("api down")
 	}
 	return pick(fakePrices, ids), nil
 }
 
+// Listings only supplies tie depth. Without any, ties are unknown.
 func (f *fakeAPI) Listings(_ context.Context, ids []int) ([]gw2.Listing, error) {
-	return pick(fakeListings, ids), nil
+	if f.listingErr != nil {
+		return nil, f.listingErr
+	}
+	return pick(f.listings, ids), nil
 }
 
 // skins keys a catalogue's skins by their ids.
@@ -144,7 +149,7 @@ func (c *clock) now() time.Time { return c.t }
 
 func newTestServer(t *testing.T, st *store.Store) (*Server, *fakeAPI, *clock) {
 	t.Helper()
-	api := &fakeAPI{ownedSkins: []int{3}}
+	api := &fakeAPI{ownedSkins: []int{3}, priced: map[int]int{}}
 	srv, err := New(st, api, api, slog.New(slog.DiscardHandler), Intervals{})
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +209,57 @@ func TestWardrobePage(t *testing.T) {
 	}
 }
 
+// Ties go from the order book to the page. When the order book can't be fetched, the
+// rest of the refresh is saved, ties become unknown, and the page reports the error
+// until a refresh succeeds.
+func TestTiesAndListingsFailure(t *testing.T) {
+	const tied, banner = `<span class="badge tied">Tied</span>`, "Last orders refresh failed: "
+	ctx := context.Background()
+	srv, api, clk := newTestServer(t, openStore(t, true))
+	// Someone else is also bidding 900c on the watchwork finisher.
+	api.listings = map[int]gw2.Listing{60: {ID: 60, Buys: []gw2.ListingEntry{{UnitPrice: 900, Quantity: 2}}}}
+	if err := srv.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := get(t, srv.Handler(), "/wardrobe"); !strings.Contains(body, tied) || strings.Contains(body, banner) {
+		t.Error("page should show the tie and no error")
+	}
+
+	clk.t = clk.t.Add(time.Minute)
+	api.listingErr = errors.New("listings down")
+	api.ownedSkins = []int{2, 3}
+	api.delivery = []gw2.DeliveryItem{{ID: 10, Count: 1}}
+	if err := srv.Tick(ctx); !errors.Is(err, api.listingErr) {
+		t.Errorf("tick error = %v, want the listings error", err)
+	}
+	snap, err := srv.store.LoadSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.OrdersAt.Equal(clk.t) || !snap.Owned[wardrobe.SkinKey(2)] || snap.Delivery[10] != 1 {
+		t.Errorf("the rest of the refresh was not saved: %+v", snap)
+	}
+	if p := snap.Prices[60]; p.BuyPrice != 900 || p.TopBuyQuantity != 0 {
+		t.Errorf("price 60 = %+v, want 900 with an unknown tie depth", p)
+	}
+	_, body := get(t, srv.Handler(), "/wardrobe")
+	if strings.Contains(body, tied) {
+		t.Error("the old tie should not be shown")
+	}
+	if !strings.Contains(body, banner) || !strings.Contains(body, "everything else was updated") || !strings.Contains(body, "listings down") {
+		t.Error("page should say only the tie check failed")
+	}
+
+	clk.t = clk.t.Add(time.Minute)
+	api.listingErr = nil
+	if err := srv.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := get(t, srv.Handler(), "/wardrobe"); !strings.Contains(body, tied) || strings.Contains(body, banner) {
+		t.Error("the next good refresh should show the tie and clear the error")
+	}
+}
+
 func TestWardrobeLimit(t *testing.T) {
 	srv, _, _ := newTestServer(t, openStore(t, true))
 	if err := srv.Tick(context.Background()); err != nil {
@@ -238,12 +294,13 @@ func TestTickSchedulesPricesHourly(t *testing.T) {
 	if err := srv.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if api.skinCalls != 1 || api.priceCalls != 1 {
-		t.Fatalf("first tick: skins %d prices %d, want 1 and 1", api.skinCalls, api.priceCalls)
+	if api.skinCalls != 1 {
+		t.Fatalf("first tick: skins %d, want 1", api.skinCalls)
 	}
-	// Owned skin 3 and the order item 10 are not priced in bulk.
-	if !slices.Equal(api.priceIDs, []int{20}) {
-		t.Errorf("priced ids = %v, want [20]", api.priceIDs)
+	// The order items are priced once, by the orders refresh and not again in bulk.
+	// Items for owned unlocks (50 and 70) are not priced.
+	if want := map[int]int{10: 1, 20: 1, 30: 1, 60: 1}; !maps.Equal(api.priced, want) {
+		t.Fatalf("first tick: priced %v, want %v", api.priced, want)
 	}
 
 	for i := 0; i < 59; i++ {
@@ -252,8 +309,8 @@ func TestTickSchedulesPricesHourly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if api.skinCalls != 60 || api.priceCalls != 1 {
-		t.Fatalf("after 59m: skins %d prices %d, want 60 and 1", api.skinCalls, api.priceCalls)
+	if api.skinCalls != 60 || api.priced[20] != 1 {
+		t.Fatalf("after 59m: skins %d prices %d, want 60 and 1", api.skinCalls, api.priced[20])
 	}
 
 	// A restart keeps the prices schedule because it is stored.
@@ -262,7 +319,7 @@ func TestTickSchedulesPricesHourly(t *testing.T) {
 	if err := srv2.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if api2.priceCalls != 0 {
+	if api2.priced[20] != 0 {
 		t.Error("restart triggered an early prices refresh")
 	}
 
@@ -270,8 +327,8 @@ func TestTickSchedulesPricesHourly(t *testing.T) {
 	if err := srv.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if api.priceCalls != 2 {
-		t.Errorf("after 60m: prices %d, want 2", api.priceCalls)
+	if api.priced[20] != 2 {
+		t.Errorf("after 60m: prices %d, want 2", api.priced[20])
 	}
 }
 
@@ -286,8 +343,8 @@ func TestNewSkinUnlockStopsPricing(t *testing.T) {
 	if err := srv.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(api.priceIDs) != 0 {
-		t.Errorf("priced ids = %v after unlocking skin 2", api.priceIDs)
+	if api.priced[20] != 1 {
+		t.Errorf("item 20 priced %d times, want only before unlocking skin 2", api.priced[20])
 	}
 	// Unlocks are kept even if a later response omits them.
 	api.ownedSkins = nil
@@ -361,20 +418,20 @@ func TestCoins(t *testing.T) {
 func TestFailedPricesNotRetriedEarly(t *testing.T) {
 	ctx := context.Background()
 	srv, api, clk := newTestServer(t, openStore(t, true))
-	api.failPrices = true
+	api.failPrice = 20
 	if err := srv.Tick(ctx); err == nil {
 		t.Fatal("expected prices error")
 	}
-	if api.priceCalls != 1 {
-		t.Fatalf("price calls = %d", api.priceCalls)
+	if api.priced[20] != 1 {
+		t.Fatalf("price calls = %d", api.priced[20])
 	}
 
 	// Restarting 30 minutes later must not retry the failed run.
 	srv2, api2, clk2 := newTestServer(t, srv.store)
-	api2.failPrices = true
+	api2.failPrice = 20
 	clk2.t = clk.t.Add(30 * time.Minute)
 	srv2.Tick(ctx)
-	if api2.priceCalls != 0 {
+	if api2.priced[20] != 0 {
 		t.Fatal("restart retried a failed prices refresh early")
 	}
 
@@ -389,8 +446,8 @@ func TestFailedPricesNotRetriedEarly(t *testing.T) {
 
 	clk2.t = clk.t.Add(time.Hour)
 	srv2.Tick(ctx)
-	if api2.priceCalls != 1 {
-		t.Errorf("price calls after an hour = %d, want 1", api2.priceCalls)
+	if api2.priced[20] != 1 {
+		t.Errorf("price calls after an hour = %d, want 1", api2.priced[20])
 	}
 }
 
@@ -417,8 +474,8 @@ func TestDeliveryBoxSection(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The bought helm is not priced.
-	if len(api.priceIDs) != 0 {
-		t.Errorf("priced ids = %v, want none", api.priceIDs)
+	if api.priced[20] != 0 {
+		t.Errorf("bought helm priced %d times, want 0", api.priced[20])
 	}
 	_, body := get(t, srv.Handler(), "/wardrobe")
 	box := strings.Index(body, "<h2>Delivery box</h2>")

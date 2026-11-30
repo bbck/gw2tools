@@ -22,10 +22,17 @@ type API interface {
 }
 
 // RefreshOrders is the frequent, cheap refresh: unlocked skins, finishers and minis,
-// open buy orders, the delivery box, and the order book for the skin items we have
-// orders on. A handful of requests.
+// open buy orders, the delivery box, and the prices and order book for the skin items
+// we have orders on. A handful of requests.
+//
+// Prices come from /v2/commerce/prices. The order book (/v2/commerce/listings) can be
+// many minutes older, so it is only used for how much is wanted at the top bid, and
+// only when it agrees on what the top bid is. If it can't be fetched, the update is
+// still complete apart from ties, and TiesErr is set.
+//
+// Prices can lag too, so a bid of ours above the reported top bid becomes the top bid.
 func RefreshOrders(ctx context.Context, api API, c Catalog, now time.Time) (OrdersUpdate, error) {
-	u := OrdersUpdate{At: now, Prices: map[int]Price{}, Delivery: map[int]int{}}
+	u := OrdersUpdate{At: now, Delivery: map[int]int{}}
 	var err error
 	if u.Owned, err = ownedUnlocks(ctx, api); err != nil {
 		return u, err
@@ -52,12 +59,25 @@ func RefreshOrders(ctx context.Context, api API, c Catalog, now time.Time) (Orde
 	for _, it := range box {
 		u.Delivery[it.ID] += it.Count
 	}
-	listings, err := api.Listings(ctx, slices.Sorted(maps.Keys(orderItems)))
+	ids := slices.Sorted(maps.Keys(orderItems))
+	if u.Prices, err = FetchPrices(ctx, api, ids); err != nil {
+		return u, err
+	}
+	listings, err := api.Listings(ctx, ids)
 	if err != nil {
-		return u, fmt.Errorf("listings: %w", err)
+		u.TiesErr = fmt.Errorf("couldn't check for ties, but everything else was updated: listings: %w", err)
 	}
 	for _, l := range listings {
-		u.Prices[l.ID] = priceFromListing(l)
+		if p, ok := u.Prices[l.ID]; ok {
+			p.TopBuyQuantity = topBuyQuantity(l, p.BuyPrice)
+			u.Prices[l.ID] = p
+		}
+	}
+	for _, o := range u.Orders {
+		if p, ok := u.Prices[o.ItemID]; ok && o.Price > p.BuyPrice {
+			p.BuyPrice, p.TopBuyQuantity = o.Price, 0
+			u.Prices[o.ItemID] = p
+		}
 	}
 	return u, nil
 }
@@ -120,8 +140,8 @@ func PriceCandidates(c Catalog, snap Snapshot) (ids, keep []int) {
 	return ids, keep
 }
 
-// RefreshPrices is the infrequent, bulk refresh of prices for ids.
-func RefreshPrices(ctx context.Context, api API, ids []int) (map[int]Price, error) {
+// FetchPrices returns the current prices for ids, from /v2/commerce/prices.
+func FetchPrices(ctx context.Context, api API, ids []int) (map[int]Price, error) {
 	prices, err := api.Prices(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("prices: %w", err)
@@ -139,19 +159,17 @@ func RefreshPrices(ctx context.Context, api API, ids []int) (map[int]Price, erro
 	return out, nil
 }
 
-func priceFromListing(l gw2.Listing) Price {
-	p := Price{ItemID: l.ID}
+// topBuyQuantity is the quantity wanted at top in the order book, or 0 (unknown) when
+// the book's own highest bid is different, which means it is out of step with top.
+func topBuyQuantity(l gw2.Listing, top int) int {
+	quantity := 0
 	for _, b := range l.Buys {
-		p.BuyQuantity += b.Quantity
-		if b.UnitPrice > p.BuyPrice {
-			p.BuyPrice, p.TopBuyQuantity = b.UnitPrice, b.Quantity
+		if b.UnitPrice > top {
+			return 0
+		}
+		if b.UnitPrice == top {
+			quantity = b.Quantity
 		}
 	}
-	for _, s := range l.Sells {
-		p.SellQuantity += s.Quantity
-		if p.SellPrice == 0 || s.UnitPrice < p.SellPrice {
-			p.SellPrice = s.UnitPrice
-		}
-	}
-	return p
+	return quantity
 }

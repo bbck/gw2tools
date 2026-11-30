@@ -112,7 +112,9 @@ type Price struct {
 	SellPrice    int // lowest sell listing, 0 if none
 	SellQuantity int
 	// TopBuyQuantity is the quantity wanted at BuyPrice, from the order book. Only
-	// fetched for items with one of our orders; 0 when unknown.
+	// fetched for items with one of our orders; 0 when unknown, including when the
+	// order book disagrees with BuyPrice or couldn't be fetched, and when BuyPrice was
+	// raised to our own bid.
 	TopBuyQuantity int
 }
 
@@ -144,8 +146,12 @@ type OrdersUpdate struct {
 	// Owned is every skin, permanent finisher and mini the account has unlocked.
 	Owned  []Key
 	Orders []Order
-	// Prices for items we have orders on, from the order book.
+	// Prices for items we have orders on. Only TopBuyQuantity is from the order book.
+	// BuyPrice is never below our own highest bid.
 	Prices map[int]Price
+	// TiesErr is why the order book couldn't be fetched. Every TopBuyQuantity is then
+	// 0 (unknown), and the rest of the update is still good to save.
+	TiesErr error
 	// Delivery is the trading post delivery box: item id to count.
 	Delivery map[int]int
 }
