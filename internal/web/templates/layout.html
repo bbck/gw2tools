@@ -38,6 +38,18 @@
 {{with .Errors.Prices}}<p class="banner error">Last prices refresh failed: {{.}}</p>{{end}}
 {{end}}
 
+{{/* The "Show" select for a page with a View.Limit. */}}
+{{define "limit-form"}}
+    <form method="get" action="{{.Path}}">
+      <label>Show
+        <select name="n" class="autosubmit">
+          {{range .Limits}}<option value="{{.}}"{{if eq . $.View.Limit}} selected{{end}}>{{.}}</option>{{end}}
+        </select>
+      </label>
+      <noscript><button type="submit">Go</button></noscript>
+    </form>
+{{end}}
+
 {{define "seed-cmd"}}<code>mise run seed</code> (or <code>gw2tools seed</code>){{end}}
 
 {{define "item"}}<span class="item">{{.Name}}</span> <button type="button" class="copy" data-copy="{{.Name}}" title="Copy name for trading post search">⧉</button>{{end}}

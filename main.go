@@ -122,6 +122,7 @@ func runSeed(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ExitOnError)
 	db, apiURL := commonFlags(fs)
 	content := fs.String("content", seed.DefaultContentURL, "Wardrobe Unlock Analyser content.json URL or file path")
+	wikiURL := fs.String("wiki-url", env("GW2TOOLS_WIKI_URL", wiki.DefaultBaseURL), "GW2 wiki base URL, read once for the claim ticket minis (GW2TOOLS_WIKI_URL)")
 	fs.Parse(args)
 
 	st, err := openStore(*db)
@@ -129,7 +130,7 @@ func runSeed(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	defer st.Close()
-	return seed.Run(ctx, gw2.New(*apiURL, ""), st, *content, log)
+	return seed.Run(ctx, gw2.New(*apiURL, ""), wiki.New(*wikiURL), st, *content, log)
 }
 
 func durEnv(key string, def time.Duration) time.Duration {

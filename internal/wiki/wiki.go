@@ -1,6 +1,6 @@
 // Package wiki reads the few facts gw2tools needs from the Guild Wars 2 wiki that the
-// API does not expose. It makes one targeted request per lookup, and the server calls
-// it once a day.
+// API does not expose. It makes one targeted request per lookup: the server checks the
+// Black Lion Chest once a day, and `gw2tools seed` reads the mini ticket vendor.
 package wiki
 
 import (
@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,8 +21,12 @@ import (
 
 const DefaultBaseURL = "https://wiki.guildwars2.com"
 
-// chestPage is the wiki page listing the current Black Lion Chest's contents.
-const chestPage = "Black Lion Chest"
+const (
+	// chestPage is the wiki page listing the current Black Lion Chest's contents.
+	chestPage = "Black Lion Chest"
+	// ticketPage lists the minis the Black Lion Miniature Claim Ticket buys.
+	ticketPage = "Black Lion Miniature Claim Ticket"
+)
 
 type Client struct {
 	BaseURL string
@@ -55,24 +60,102 @@ var (
 	setLink = regexp.MustCompile(`(?m)^\*\s*\[\[([^\]|]+?) weapon skins(?:\|[^\]]*)?\]\]`)
 )
 
+// section is the body of the level-2 section titled title, up to the next level-2
+// heading; "" if the page has no such section.
+func section(text, title string) string {
+	h := "== " + title + " =="
+	start := strings.Index(text, h)
+	if start < 0 {
+		return ""
+	}
+	body := text[start+len(h):]
+	if next := heading.FindStringIndex(body); next != nil {
+		body = body[:next[0]]
+	}
+	return body
+}
+
 // ParseChestSets finds the weapon sets listed in the Contents section of the Black
 // Lion Chest page's wikitext.
 func ParseChestSets(text string) []string {
-	start := strings.Index(text, "== Contents ==")
-	if start < 0 {
-		return nil
-	}
-	section := text[start+len("== Contents =="):]
-	if next := heading.FindStringIndex(section); next != nil {
-		section = section[:next[0]]
-	}
 	var sets []string
-	for _, m := range setLink.FindAllStringSubmatch(section, -1) {
+	for _, m := range setLink.FindAllStringSubmatch(section(text, "Contents"), -1) {
 		if name := strings.TrimSpace(m[1]); !slices.Contains(sets, name) {
 			sets = append(sets, name)
 		}
 	}
 	return sets
+}
+
+// TicketOffer is a mini the Black Lion Miniature Claim Ticket vendor sells.
+type TicketOffer struct {
+	Name string // the item's name
+	Cost int    // in tickets
+}
+
+// TicketMinis returns the minis the Black Lion Miniature Claim Ticket buys. skipped
+// are vendor rows that couldn't be read, e.g. a cost in another currency.
+func (c *Client) TicketMinis(ctx context.Context) (offers []TicketOffer, skipped []string, err error) {
+	text, err := c.wikitext(ctx, ticketPage)
+	if err != nil {
+		return nil, nil, err
+	}
+	offers, skipped = ParseTicketMinis(text)
+	if len(offers) == 0 {
+		return nil, skipped, fmt.Errorf("wiki: no minis found on the %q page", ticketPage)
+	}
+	return offers, skipped, nil
+}
+
+var (
+	// A vendor table row's parameters, e.g.
+	// "{{Vendor table row|item=Mini Brown Bear|cost=1 Black Lion Miniature Claim Ticket}}".
+	vendorRow = regexp.MustCompile(`(?i)^\{\{\s*Vendor table row\s*\|(.*)\}\}$`)
+	// The table header before each group of rows.
+	vendorHeader = regexp.MustCompile(`(?i)^\{\{\s*Vendor table header\b`)
+	// A cost in tickets.
+	ticketCost = regexp.MustCompile(`^(\d+) Black Lion Miniature Claim Tickets?$`)
+)
+
+// ParseTicketMinis reads the vendor rows in the "Items offered" section of the Black
+// Lion Miniature Claim Ticket page's wikitext. A mini listed twice keeps its first
+// cost. skipped are the section's other template lines: rows without an item or a
+// cost in tickets, and anything else that couldn't be read, such as a row split over
+// several lines.
+func ParseTicketMinis(text string) (offers []TicketOffer, skipped []string) {
+	seen := map[string]bool{}
+	for line := range strings.Lines(section(text, "Items offered")) {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{{") || vendorHeader.MatchString(line) {
+			continue
+		}
+		m := vendorRow.FindStringSubmatch(line)
+		if m == nil {
+			skipped = append(skipped, line)
+			continue
+		}
+		params := map[string]string{}
+		for p := range strings.SplitSeq(m[1], "|") {
+			if k, v, ok := strings.Cut(p, "="); ok {
+				params[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		name := params["item"]
+		cost := ticketCost.FindStringSubmatch(params["cost"])
+		n := 0
+		if cost != nil {
+			n, _ = strconv.Atoi(cost[1])
+		}
+		if name == "" || n <= 0 {
+			skipped = append(skipped, line)
+			continue
+		}
+		if !seen[name] {
+			seen[name] = true
+			offers = append(offers, TicketOffer{Name: name, Cost: n})
+		}
+	}
+	return offers, skipped
 }
 
 // wikitext fetches a page's source through the MediaWiki API.

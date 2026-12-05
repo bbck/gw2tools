@@ -3,14 +3,7 @@
   <h1>Wardrobe buy orders</h1>
   <div class="meta">
     {{template "refreshed" .}}
-    <form method="get" action="/wardrobe">
-      <label>Show
-        <select name="n" class="autosubmit">
-          {{range .Limits}}<option value="{{.}}"{{if eq . $.View.Limit}} selected{{end}}>{{.}}</option>{{end}}
-        </select>
-      </label>
-      <noscript><button type="submit">Go</button></noscript>
-    </form>
+    {{template "limit-form" .}}
   </div>
 </section>
 

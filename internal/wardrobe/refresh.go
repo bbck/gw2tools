@@ -114,7 +114,8 @@ func ownedUnlocks(ctx context.Context, api API) ([]Key, error) {
 
 // PriceCandidates returns the items worth pricing: those that unlock a Guaranteed
 // Wardrobe Unlock skin, finisher or mini, or a Black Lion weapon set skin, we don't
-// have and haven't bought (an item for it in the delivery box). Items we have orders on
+// have and haven't bought (an item for it in the delivery box), and every tradeable
+// claim ticket mini, owned or not, to rank them for selling. Items we have orders on
 // are left out because RefreshOrders keeps them current. keep is the items whose
 // stored prices a prices refresh keeps: the candidates and the items with orders.
 func PriceCandidates(c Catalog, snap Snapshot) (ids, keep []int) {
@@ -122,17 +123,25 @@ func PriceCandidates(c Catalog, snap Snapshot) (ids, keep []int) {
 	for _, o := range snap.Orders {
 		skip[o.ItemID] = true
 	}
+	want := map[int]bool{}
+	for _, tm := range c.Tickets {
+		if tm.Item != 0 {
+			want[tm.Item] = true
+		}
+	}
 	locked := c.locked(snap)
 	tracked := c.tracked()
 	for _, it := range c.Items {
-		if skip[it.ID] {
-			continue
-		}
 		for _, s := range it.Skins {
 			if tracked[s] && locked(s) {
-				ids = append(ids, it.ID)
+				want[it.ID] = true
 				break
 			}
+		}
+	}
+	for id := range want {
+		if !skip[id] {
+			ids = append(ids, id)
 		}
 	}
 	slices.Sort(ids)

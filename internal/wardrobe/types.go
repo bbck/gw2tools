@@ -56,12 +56,20 @@ type Set struct {
 	Skins []int // skin ids (KindSkin)
 }
 
-// Catalog is the static, seeded data: skins, the tradeable items that unlock them, and
-// the Black Lion weapon sets.
+// TicketMini is a mini sold for Black Lion Miniature Claim Tickets.
+type TicketMini struct {
+	Mini int // mini id (KindMini)
+	Item int // the tradeable item the vendor gives, 0 if it can't be sold
+	Cost int // in tickets
+}
+
+// Catalog is the static, seeded data: skins, the tradeable items that unlock them, the
+// Black Lion weapon sets, and the minis sold for claim tickets.
 type Catalog struct {
-	Skins map[Key]Skin
-	Items map[int]Item
-	Sets  []Set // by name
+	Skins   map[Key]Skin
+	Items   map[int]Item
+	Sets    []Set        // by name
+	Tickets []TicketMini // by mini id
 
 	itemsBySkin map[Key][]int // set by Index
 }

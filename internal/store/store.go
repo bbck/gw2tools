@@ -119,11 +119,11 @@ func migrateTo(db *sql.DB, last int) error {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// ReplaceCatalog swaps the seeded catalogue (skins, finishers, minis, items and weapon
-// sets) for a new one.
+// ReplaceCatalog swaps the seeded catalogue (skins, finishers, minis, items, weapon
+// sets and claim ticket minis) for a new one.
 func (s *Store) ReplaceCatalog(ctx context.Context, c wardrobe.Catalog) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		for _, q := range []string{"DELETE FROM weapon_set_skins", "DELETE FROM weapon_sets", "DELETE FROM item_skins", "DELETE FROM items", "DELETE FROM skins"} {
+		for _, q := range []string{"DELETE FROM ticket_minis", "DELETE FROM weapon_set_skins", "DELETE FROM weapon_sets", "DELETE FROM item_skins", "DELETE FROM items", "DELETE FROM skins"} {
 			if _, err := tx.ExecContext(ctx, q); err != nil {
 				return err
 			}
@@ -173,6 +173,16 @@ func (s *Store) ReplaceCatalog(ctx context.Context, c wardrobe.Catalog) error {
 				}
 			}
 		}
+		ticketStmt, err := tx.PrepareContext(ctx, "INSERT INTO ticket_minis (mini_id, item_id, cost) VALUES (?, ?, ?)")
+		if err != nil {
+			return err
+		}
+		for _, tm := range c.Tickets {
+			item := sql.NullInt64{Int64: int64(tm.Item), Valid: tm.Item != 0}
+			if _, err := ticketStmt.ExecContext(ctx, tm.Mini, item, tm.Cost); err != nil {
+				return fmt.Errorf("adding ticket mini %d: %w", tm.Mini, err)
+			}
+		}
 		return setMetaTime(ctx, tx, metaSeededAt, time.Now())
 	})
 }
@@ -184,7 +194,8 @@ func (s *Store) WeaponSetCount(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// LoadCatalog reads the seeded skins, finishers, minis, items and weapon sets.
+// LoadCatalog reads the seeded skins, finishers, minis, items, weapon sets and claim
+// ticket minis.
 func (s *Store) LoadCatalog(ctx context.Context) (wardrobe.Catalog, error) {
 	c := wardrobe.Catalog{Skins: map[wardrobe.Key]wardrobe.Skin{}, Items: map[int]wardrobe.Item{}}
 	err := each(ctx, s.db, "SELECT kind, id, name, section, type, rarity, gwu FROM skins", nil, func(rows *sql.Rows) error {
@@ -236,6 +247,17 @@ func (s *Store) LoadCatalog(ctx context.Context) (wardrobe.Catalog, error) {
 		}
 		last := &c.Sets[len(c.Sets)-1]
 		last.Skins = append(last.Skins, skinID)
+		return nil
+	})
+	if err != nil {
+		return c, err
+	}
+	err = each(ctx, s.db, "SELECT mini_id, coalesce(item_id, 0), cost FROM ticket_minis ORDER BY mini_id", nil, func(rows *sql.Rows) error {
+		var tm wardrobe.TicketMini
+		if err := rows.Scan(&tm.Mini, &tm.Item, &tm.Cost); err != nil {
+			return err
+		}
+		c.Tickets = append(c.Tickets, tm)
 		return nil
 	})
 	return c, err

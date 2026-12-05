@@ -36,6 +36,7 @@ func TestCatalogRoundTrip(t *testing.T) {
 			wardrobe.SkinKey(2):     {ID: wardrobe.SkinKey(2), Name: "Cape", Section: "back", Type: "Back", Rarity: "Exotic"},
 			wardrobe.FinisherKey(1): {ID: wardrobe.FinisherKey(1), Name: "Finisher 1", Section: "finisher", Rarity: "Rare", GWU: true},
 			wardrobe.MiniKey(1):     {ID: wardrobe.MiniKey(1), Name: "Mini 1", Section: "mini", Rarity: "Rare"},
+			wardrobe.MiniKey(2):     {ID: wardrobe.MiniKey(2), Name: "Mini 2", Section: "mini"},
 		},
 		Items: map[int]wardrobe.Item{
 			10: {ID: 10, Name: "Carrion Flame Blade", Rarity: "Rare", Skins: []wardrobe.Key{wardrobe.SkinKey(1)}},
@@ -48,6 +49,8 @@ func TestCatalogRoundTrip(t *testing.T) {
 			{ID: 200, Name: "Alpha", Skins: []int{1, 2}},
 			{ID: 100, Name: "Bravo", Skins: []int{1}},
 		},
+		// Loaded by mini id. Mini 2 can't be sold.
+		Tickets: []wardrobe.TicketMini{{Mini: 1, Item: 12, Cost: 5}, {Mini: 2, Cost: 1}},
 	}
 	if err := s.ReplaceCatalog(ctx, want); err != nil {
 		t.Fatal(err)
@@ -81,6 +84,13 @@ func TestReplaceCatalogRejectsUnknownSkin(t *testing.T) {
 	err = s.ReplaceCatalog(ctx, wardrobe.Catalog{Sets: []wardrobe.Set{{ID: 1, Name: "x", Skins: []int{99}}}})
 	if err == nil {
 		t.Fatal("expected foreign key error for a set skin")
+	}
+	err = s.ReplaceCatalog(ctx, wardrobe.Catalog{
+		Skins:   map[wardrobe.Key]wardrobe.Skin{wardrobe.SkinKey(99): {ID: wardrobe.SkinKey(99), Name: "Skin 99", Section: "weapon"}},
+		Tickets: []wardrobe.TicketMini{{Mini: 99, Cost: 1}},
+	})
+	if err == nil {
+		t.Fatal("expected foreign key error: a ticket mini must be a mini")
 	}
 }
 

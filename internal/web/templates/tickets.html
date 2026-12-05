@@ -1,0 +1,57 @@
+{{template "head" .}}
+<section class="toolbar">
+  <h1>Black Lion Miniature Claim Tickets</h1>
+  <div class="meta">
+    {{template "refreshed" .}}
+    {{template "limit-form" .}}
+  </div>
+</section>
+
+{{template "banners" .}}
+{{if and .Seeded (not .View.Total)}}
+<p class="banner error">No claim ticket minis in the catalogue. Run {{template "seed-cmd"}} again to load them.</p>
+{{end}}
+
+{{with .View}}{{if .Total}}
+<p class="summary">Ticket minis unlocked: <strong>{{.Owned}}</strong> / {{.Total}}{{with .Bought}} <span class="detail">+{{.}} bought</span>{{end}}{{with .BestPerTicket}}. A ticket is worth up to <strong>{{coins .}}</strong>, spent on the best mini to sell.{{end}}</p>
+
+<h2>Best {{.Limit}} minis to sell <span class="sub">per ticket, listed at the lowest sell price, after the 15% trading post fees</span></h2>
+{{if .Sell}}
+<table>
+  <thead><tr><th class="num">#</th><th>Mini</th><th class="num">Tickets</th><th class="num">Lowest sell</th><th class="num">Per ticket</th><th class="num">Top bid</th><th class="num" title="Selling to the top bid, after fees">Instant per ticket</th></tr></thead>
+  <tbody>
+  {{range .Sell}}
+  <tr>
+    <td class="num">{{.Rank}}</td>
+    <td>{{template "item" .Item}}{{if .Bought}} <span class="type">bought</span>{{else if not .Owned}} <span class="type">not unlocked</span>{{end}}</td>
+    <td class="num">{{.Cost}}</td>
+    <td class="num">{{coins .Price.SellPrice}}</td>
+    <td class="num"><strong>{{coins .PerTicket}}</strong></td>
+    <td class="num">{{coins .Price.BuyPrice}}</td>
+    <td class="num">{{coins .InstantPerTicket}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="empty">No prices yet.</p>{{end}}
+{{with .Unpriced}}<p class="footnote">{{.}} tradeable mini{{if gt . 1}}s have{{else}} has{{end}} no sell listing price yet, so {{if gt . 1}}they aren't{{else}}it isn't{{end}} ranked.</p>{{end}}
+
+<h2>Minis you don't have <span class="sub">fewest tickets first, {{.MissingTickets}} tickets for all {{len .Missing}}</span></h2>
+{{if .Missing}}
+<table>
+  <thead><tr><th>Mini</th><th class="num">Tickets</th><th class="num" title="What these tickets would raise spent on the best mini to sell">Tickets' value</th><th class="num">Lowest sell</th><th></th></tr></thead>
+  <tbody>
+  {{range .Missing}}
+  <tr>
+    <td>{{if .Item.ID}}{{template "item" .Item}}{{else}}{{.Mini.Name}}{{end}}</td>
+    <td class="num">{{.Cost}}</td>
+    <td class="num">{{coins .TicketsValue}}</td>
+    <td class="num">{{if .Item.ID}}{{coins .Price.SellPrice}}{{else}}<span class="none">Not on the trading post</span>{{end}}</td>
+    <td>{{if and .Price.SellPrice (lt .Price.SellPrice .TicketsValue)}}<span class="badge top" title="Buying it costs less than its tickets would raise">Cheaper to buy</span>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="empty">You have every mini the tickets buy.</p>{{end}}
+{{end}}{{end}}
+{{template "foot" .}}

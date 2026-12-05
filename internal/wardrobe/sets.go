@@ -67,14 +67,14 @@ func BuildSets(c Catalog, snap Snapshot) SetsView {
 	var v SetsView
 	inChest := map[string]bool{}
 	for _, name := range snap.Chest {
-		inChest[setKey(name)] = true
+		inChest[NameKey(name)] = true
 	}
 	skinItems := c.skinItems()
 	locked := c.locked(snap)
 	bySkin, _, _ := groupOrders(c, snap, locked)
 
 	for _, set := range c.Sets {
-		r := SetRow{Set: set, InChest: inChest[setKey(set.Name)]}
+		r := SetRow{Set: set, InChest: inChest[NameKey(set.Name)]}
 		orders := map[int]bool{} // ids of our orders on Missing skins
 		for _, skinID := range set.Skins {
 			id := SkinKey(skinID)
@@ -116,9 +116,9 @@ func BuildSets(c Catalog, snap Snapshot) SetsView {
 	return v
 }
 
-// setKey matches set names from the wiki to those from the API, which may differ in
+// NameKey matches names from the wiki to those from the API, which may differ in
 // case or apostrophe style.
-func setKey(name string) string {
+func NameKey(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, "’", "'"))
 }
 

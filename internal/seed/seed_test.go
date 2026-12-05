@@ -2,6 +2,7 @@ package seed
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,7 +16,75 @@ import (
 	"github.com/bbck/gw2tools/internal/gw2"
 	"github.com/bbck/gw2tools/internal/store"
 	"github.com/bbck/gw2tools/internal/wardrobe"
+	"github.com/bbck/gw2tools/internal/wiki"
 )
+
+// fakeWiki serves the claim ticket vendor's offers.
+type fakeWiki struct {
+	offers []wiki.TicketOffer
+	err    error
+}
+
+func (f *fakeWiki) TicketMinis(context.Context) ([]wiki.TicketOffer, []string, error) {
+	return f.offers, []string{"{{Vendor table row|item=Mini For Gems|cost=500 Gem}}"}, f.err
+}
+
+func TestMatchTicketMinis(t *testing.T) {
+	mini := func(id int, name string) wardrobe.Skin {
+		return wardrobe.Skin{ID: wardrobe.MiniKey(id), Name: name, Section: "mini"}
+	}
+	skins := map[wardrobe.Key]wardrobe.Skin{}
+	for _, m := range []wardrobe.Skin{
+		mini(1, "Mini Brown Bear"),
+		mini(2, "Mini Bound Bear"), // no tradeable item
+		mini(3, "Mini Twin"),
+		mini(4, "Mini Twin"), // two minis share the name
+		mini(5, "Mini Odd Name"),
+		mini(6, "Mini Gem's Pet"),
+		mini(8, "Mini Llama"),
+		mini(9, "Mini Snowman"),
+	} {
+		skins[m.ID] = m
+	}
+	skins[wardrobe.SkinKey(7)] = wardrobe.Skin{ID: wardrobe.SkinKey(7), Name: "Mini Skin", Section: "weapon"}
+	items := map[int]wardrobe.Item{
+		10: {ID: 10, Name: "Mini Brown Bear", Skins: []wardrobe.Key{wardrobe.MiniKey(1)}},
+		// The vendor's item name differs from its mini's.
+		50: {ID: 50, Name: "Mini Item Name", Skins: []wardrobe.Key{wardrobe.MiniKey(5)}},
+		70: {ID: 70, Name: "Mini Skin", Skins: []wardrobe.Key{wardrobe.SkinKey(7)}},
+		// Two tradeable items of the same name unlock the same mini.
+		81: {ID: 81, Name: "Mini Llama", Skins: []wardrobe.Key{wardrobe.MiniKey(8)}},
+		80: {ID: 80, Name: "Mini Llama", Skins: []wardrobe.Key{wardrobe.MiniKey(8)}},
+		// The wiki uses the mini's name, not its item's.
+		90: {ID: 90, Name: "Miniature Snowman", Skins: []wardrobe.Key{wardrobe.MiniKey(9)}},
+	}
+	tickets, unmatched := MatchTicketMinis([]wiki.TicketOffer{
+		{Name: "Mini Unknown", Cost: 1},
+		{Name: "Mini Item Name", Cost: 5},
+		{Name: "mini brown bear", Cost: 2}, // case doesn't matter
+		{Name: "Mini Bound Bear", Cost: 10},
+		{Name: "Mini Twin", Cost: 1},
+		{Name: "Mini Skin", Cost: 1}, // a skin, not a mini
+		{Name: "Mini Gem’s Pet", Cost: 2},
+		{Name: "Mini Odd Name", Cost: 3}, // the same mini as "Mini Item Name"
+		{Name: "Mini Llama", Cost: 2},
+		{Name: "Mini Snowman", Cost: 5},
+	}, skins, items)
+	want := []wardrobe.TicketMini{
+		{Mini: 1, Item: 10, Cost: 2},
+		{Mini: 2, Cost: 10},
+		{Mini: 5, Item: 50, Cost: 5},
+		{Mini: 6, Cost: 2},
+		{Mini: 8, Item: 80, Cost: 2}, // the lowest id of the two
+		{Mini: 9, Item: 90, Cost: 5}, // the mini's only item
+	}
+	if !reflect.DeepEqual(tickets, want) {
+		t.Errorf("tickets = %+v, want %+v", tickets, want)
+	}
+	if want := []string{"Mini Unknown", "Mini Twin", "Mini Skin", "Mini Odd Name"}; !slices.Equal(unmatched, want) {
+		t.Errorf("unmatched = %q, want %q", unmatched, want)
+	}
+}
 
 func TestParseContent(t *testing.T) {
 	f, err := os.Open("testdata/content.json")
@@ -138,7 +207,8 @@ func TestRunAgainstFakeAPI(t *testing.T) {
 
 	log := slog.New(slog.DiscardHandler)
 	ctx := context.Background()
-	if err := Run(ctx, api, st, srv.URL+"/content.json", log); err != nil {
+	wk := &fakeWiki{offers: []wiki.TicketOffer{{Name: "Mini Test", Cost: 2}, {Name: "Mini Unknown", Cost: 1}}}
+	if err := Run(ctx, api, wk, st, srv.URL+"/content.json", log); err != nil {
 		t.Fatal(err)
 	}
 	c, err := st.LoadCatalog(ctx)
@@ -163,6 +233,9 @@ func TestRunAgainstFakeAPI(t *testing.T) {
 	if !slices.Equal(c.Items[6].Skins, []wardrobe.Key{wardrobe.MiniKey(300)}) {
 		t.Errorf("mini item = %+v", c.Items[6])
 	}
+	if want := []wardrobe.TicketMini{{Mini: 300, Item: 6, Cost: 2}}; !reflect.DeepEqual(c.Tickets, want) {
+		t.Errorf("ticket minis = %+v, want %+v", c.Tickets, want)
+	}
 	if f := c.Skins[wardrobe.FinisherKey(24)]; f.Name != "Twisted Watchwork Finisher" || !f.GWU {
 		t.Errorf("finisher = %+v", f)
 	}
@@ -171,13 +244,23 @@ func TestRunAgainstFakeAPI(t *testing.T) {
 	}
 
 	// A local file works as the content source too.
-	if err := Run(ctx, api, st, "testdata/content.json", log); err != nil {
+	if err := Run(ctx, api, wk, st, "testdata/content.json", log); err != nil {
 		t.Fatal(err)
 	}
 
+	// A seed that can't read the wiki fails and keeps the old catalogue.
+	wk.err = errors.New("wiki down")
+	if err := Run(ctx, api, wk, st, "testdata/content.json", log); !errors.Is(err, wk.err) {
+		t.Fatalf("seed error = %v, want the wiki error", err)
+	}
+	if c, _ := st.LoadCatalog(ctx); len(c.Tickets) != 1 {
+		t.Errorf("ticket minis after failed seed = %+v, want the stored one kept", c.Tickets)
+	}
+	wk.err = nil
+
 	// A seed that finds fewer sets than are stored fails and keeps the old catalogue.
 	setsGone = true
-	if err := Run(ctx, api, st, "testdata/content.json", log); err == nil {
+	if err := Run(ctx, api, wk, st, "testdata/content.json", log); err == nil {
 		t.Fatal("seed with fewer sets should fail")
 	}
 	if c, _ := st.LoadCatalog(ctx); len(c.Sets) != 1 {

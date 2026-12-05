@@ -18,6 +18,7 @@ import (
 
 	"github.com/bbck/gw2tools/internal/gw2"
 	"github.com/bbck/gw2tools/internal/wardrobe"
+	"github.com/bbck/gw2tools/internal/wiki"
 )
 
 // DefaultContentURL is the data file behind immortius' Wardrobe Unlock Analyser, which
@@ -207,15 +208,80 @@ func addSetSkins(ctx context.Context, api API, sets []wardrobe.Set, skins map[wa
 	return nil
 }
 
+// Wiki is the subset of the GW2 wiki seeding uses.
+type Wiki interface {
+	TicketMinis(ctx context.Context) (offers []wiki.TicketOffer, skipped []string, err error)
+}
+
+// MatchTicketMinis finds the mini and tradeable item for each claim ticket offer. The
+// wiki names the vendor's item, so an offer matches the mini unlocked by tradeable
+// items of that name, else a mini of that name. Offers that match no mini, or more
+// than one, are returned in unmatched. The item is picked by vendorItem.
+func MatchTicketMinis(offers []wiki.TicketOffer, skins map[wardrobe.Key]wardrobe.Skin, items map[int]wardrobe.Item) (tickets []wardrobe.TicketMini, unmatched []string) {
+	itemsByMini := map[int][]wardrobe.Item{}
+	byItem, byMini := map[string][]int{}, map[string][]int{} // name to mini ids
+	for _, it := range items {
+		key := wardrobe.NameKey(it.Name)
+		for _, k := range it.Skins {
+			if k.Kind != wardrobe.KindMini {
+				continue
+			}
+			itemsByMini[k.ID] = append(itemsByMini[k.ID], it)
+			if !slices.Contains(byItem[key], k.ID) {
+				byItem[key] = append(byItem[key], k.ID)
+			}
+		}
+	}
+	for _, sk := range skins {
+		if sk.ID.Kind == wardrobe.KindMini {
+			key := wardrobe.NameKey(sk.Name)
+			byMini[key] = append(byMini[key], sk.ID.ID)
+		}
+	}
+	seen := map[int]bool{}
+	for _, o := range offers {
+		key := wardrobe.NameKey(o.Name)
+		minis := byItem[key]
+		if len(minis) == 0 {
+			minis = byMini[key]
+		}
+		if len(minis) != 1 || seen[minis[0]] {
+			unmatched = append(unmatched, o.Name)
+			continue
+		}
+		mini := minis[0]
+		seen[mini] = true
+		tickets = append(tickets, wardrobe.TicketMini{Mini: mini, Item: vendorItem(itemsByMini[mini], key), Cost: o.Cost})
+	}
+	slices.SortFunc(tickets, func(a, b wardrobe.TicketMini) int { return cmp.Compare(a.Mini, b.Mini) })
+	return tickets, unmatched
+}
+
+// vendorItem picks the item the vendor gives from the tradeable items that unlock its
+// mini: the lowest id named like the offer (name, a NameKey), else the only item, else
+// 0 (not sellable, or no way to tell which).
+func vendorItem(items []wardrobe.Item, name string) int {
+	id := 0
+	for _, it := range items {
+		if wardrobe.NameKey(it.Name) == name && (id == 0 || it.ID < id) {
+			id = it.ID
+		}
+	}
+	if id == 0 && len(items) == 1 {
+		id = items[0].ID
+	}
+	return id
+}
+
 type Catalog interface {
 	ReplaceCatalog(ctx context.Context, c wardrobe.Catalog) error
 	WeaponSetCount(ctx context.Context) (int, error)
 }
 
 // Run builds the catalogue from the analyser content at contentSrc (a URL or file
-// path), the Black Lion weapon sets, the finishers, and every tradeable item's
-// details, then replaces the stored catalogue.
-func Run(ctx context.Context, api API, dst Catalog, contentSrc string, log *slog.Logger) error {
+// path), the Black Lion weapon sets, the finishers, the claim ticket minis from the
+// wiki, and every tradeable item's details, then replaces the stored catalogue.
+func Run(ctx context.Context, api API, wk Wiki, dst Catalog, contentSrc string, log *slog.Logger) error {
 	log.Info("loading skins", "source", contentSrc)
 	rc, err := open(ctx, contentSrc)
 	if err != nil {
@@ -254,6 +320,15 @@ func Run(ctx context.Context, api API, dst Catalog, contentSrc string, log *slog
 	}
 	log.Info("loaded black lion weapon sets", "sets", len(sets))
 
+	// One wiki request, before the bulk item fetch so a failure stops the seed early.
+	offers, skipped, err := wk.TicketMinis(ctx)
+	if err != nil {
+		return fmt.Errorf("claim ticket minis: %w", err)
+	}
+	for _, row := range skipped {
+		log.Warn("skipping claim ticket vendor row that couldn't be read", "row", row)
+	}
+
 	// One request; items don't name the finisher they unlock, so finishers name their items.
 	finishers, err := api.Finishers(ctx)
 	if err != nil {
@@ -280,7 +355,12 @@ func Run(ctx context.Context, api API, dst Catalog, contentSrc string, log *slog
 	}
 
 	c := wardrobe.Catalog{Skins: skins, Items: MapItems(all, skins, finishers), Sets: sets}
-	log.Info("saving catalogue", "skins", len(c.Skins), "items", len(c.Items), "sets", len(c.Sets))
+	var unmatched []string
+	c.Tickets, unmatched = MatchTicketMinis(offers, c.Skins, c.Items)
+	for _, name := range unmatched {
+		log.Warn("skipping claim ticket mini, no single mini or tradeable item by that name", "name", name)
+	}
+	log.Info("saving catalogue", "skins", len(c.Skins), "items", len(c.Items), "sets", len(c.Sets), "ticket_minis", len(c.Tickets))
 	return dst.ReplaceCatalog(ctx, c)
 }
 

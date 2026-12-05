@@ -43,6 +43,7 @@ var fakePrices = map[int]gw2.Price{
 	30: {ID: 30, Buys: gw2.PriceSide{UnitPrice: 99, Quantity: 1}, Sells: gw2.PriceSide{UnitPrice: 200, Quantity: 1}},
 	60: {ID: 60, Buys: gw2.PriceSide{UnitPrice: 900, Quantity: 1}, Sells: gw2.PriceSide{UnitPrice: 2000, Quantity: 1}},
 	20: {ID: 20, Buys: gw2.PriceSide{UnitPrice: 20, Quantity: 4}, Sells: gw2.PriceSide{UnitPrice: 30, Quantity: 1}},
+	80: {ID: 80, Buys: gw2.PriceSide{UnitPrice: 5000, Quantity: 1}, Sells: gw2.PriceSide{UnitPrice: 10000, Quantity: 1}},
 }
 
 // pick returns the entries of m for the requested ids, like a batched API lookup.
@@ -616,5 +617,80 @@ func TestLastMidnightUTC(t *testing.T) {
 	at := time.Date(2026, 11, 5, 19, 30, 0, 0, pst) // 03:30 UTC on the 6th
 	if got, want := lastMidnightUTC(at), time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
 		t.Errorf("lastMidnightUTC = %v, want %v", got, want)
+	}
+}
+
+func TestTicketsPage(t *testing.T) {
+	st := openStore(t, false)
+	err := st.ReplaceCatalog(context.Background(), wardrobe.Catalog{
+		Skins: skins(
+			wardrobe.Skin{ID: wardrobe.MiniKey(7), Name: "Owned Mini", Section: "mini"}, // the fake API's unlocked mini
+			wardrobe.Skin{ID: wardrobe.MiniKey(8), Name: "Mini Ticket", Section: "mini"},
+			wardrobe.Skin{ID: wardrobe.MiniKey(9), Name: "Mini <Bound>", Section: "mini"},
+		),
+		Items: map[int]wardrobe.Item{
+			70: {ID: 70, Name: "Owned Mini", Skins: []wardrobe.Key{wardrobe.MiniKey(7)}}, // no price
+			80: {ID: 80, Name: "Mini Ticket", Skins: []wardrobe.Key{wardrobe.MiniKey(8)}},
+		},
+		Tickets: []wardrobe.TicketMini{{Mini: 7, Item: 70, Cost: 1}, {Mini: 8, Item: 80, Cost: 2}, {Mini: 9, Cost: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, api, clk := newTestServer(t, st)
+	if err := srv.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if api.priced[70] != 1 || api.priced[80] != 1 {
+		t.Errorf("priced = %v, want both tradeable ticket minis, owned or not", api.priced)
+	}
+	code, body := get(t, srv.Handler(), "/tickets?n=10")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	for _, want := range []string{
+		`<title>Miniature Claim Tickets · gw2tools</title>`,
+		`<a href="/tickets" class="active">Miniature Claim Tickets</a>`,
+		`<form method="get" action="/tickets">`,
+		`<option value="10" selected>10</option>`,
+		"Ticket minis unlocked: <strong>1</strong> / 3",
+		"Best 10 minis to sell",
+		`data-copy="Mini Ticket"`,
+		`<span class="type">not unlocked</span>`,
+		// 10000c listed is 8500c after fees, for 2 tickets.
+		`<strong><span class="coins"><span class="s">42</span><span class="c">50</span></span></strong>`,
+		"1 tradeable mini has no sell listing price yet",
+		"3 tickets for all 2",
+		"Mini &lt;Bound&gt;",
+		"Not on the trading post",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+	// Fewest tickets first among the missing minis.
+	missing := body[strings.Index(body, "Minis you don't have"):]
+	if strings.Index(missing, "Mini &lt;Bound&gt;") > strings.Index(missing, "Mini Ticket") {
+		t.Error("the 1-ticket mini should be listed before the 2-ticket one")
+	}
+	if strings.Contains(body, "No claim ticket minis") || strings.Contains(body, "failed") {
+		t.Error("unexpected banner")
+	}
+
+	// Bought (in the delivery box), the mini to sell is labelled so, not "not unlocked".
+	clk.t = clk.t.Add(time.Minute)
+	api.delivery = []gw2.DeliveryItem{{ID: 80, Count: 1}}
+	if err := srv.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, body = get(t, srv.Handler(), "/tickets")
+	if !strings.Contains(body, `data-copy="Mini Ticket" title="Copy name for trading post search">⧉</button> <span class="type">bought</span>`) || strings.Contains(body, "not unlocked") {
+		t.Error("a bought mini should be labelled bought in the list to sell")
+	}
+
+	// A catalogue seeded before ticket minis existed asks for a re-seed.
+	srv, _, _ = newTestServer(t, openStore(t, true))
+	if _, body := get(t, srv.Handler(), "/tickets"); !strings.Contains(body, "No claim ticket minis in the catalogue") {
+		t.Error("a catalogue without ticket minis should ask for a re-seed")
 	}
 }

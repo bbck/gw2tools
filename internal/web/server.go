@@ -88,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /wardrobe", s.wardrobe)
 	mux.HandleFunc("GET /black-lion", s.sets)
+	mux.HandleFunc("GET /tickets", s.tickets)
 	return mux
 }
 
@@ -237,6 +238,7 @@ func (s *Server) loadCatalog(ctx context.Context) (wardrobe.Catalog, time.Time, 
 var navLinks = []struct{ Path, Label string }{
 	{"/wardrobe", "Wardrobe Unlocks"},
 	{"/black-lion", "Black Lion Sets"},
+	{"/tickets", "Miniature Claim Tickets"},
 }
 
 // pageState is what every page's layout, toolbar and banners show.
@@ -297,11 +299,16 @@ type wardrobePage struct {
 	Limits []int
 }
 
-func (s *Server) wardrobe(w http.ResponseWriter, r *http.Request) {
-	limit := defaultLimit
+// limitParam is the page's "Show" choice, from ?n=.
+func limitParam(r *http.Request) int {
 	if n, err := strconv.Atoi(r.URL.Query().Get("n")); err == nil && n > 0 {
-		limit = min(n, maxLimit)
+		return min(n, maxLimit)
 	}
+	return defaultLimit
+}
+
+func (s *Server) wardrobe(w http.ResponseWriter, r *http.Request) {
+	limit := limitParam(r)
 	cat, snap, ps, err := s.load(r)
 	if err != nil {
 		s.fail(w, err)
@@ -322,6 +329,22 @@ func (s *Server) sets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, "sets.html", setsPage{pageState: ps, View: wardrobe.BuildSets(cat, snap)})
+}
+
+type ticketsPage struct {
+	pageState
+	View   wardrobe.TicketsView
+	Limits []int
+}
+
+func (s *Server) tickets(w http.ResponseWriter, r *http.Request) {
+	limit := limitParam(r)
+	cat, snap, ps, err := s.load(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, "tickets.html", ticketsPage{pageState: ps, View: wardrobe.BuildTickets(cat, snap, limit), Limits: limitOptions(limit)})
 }
 
 // limitOptions are the "Show" choices, including the current limit so the select
