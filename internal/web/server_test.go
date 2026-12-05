@@ -446,9 +446,44 @@ func TestFailedPricesNotRetriedEarly(t *testing.T) {
 	}
 
 	clk2.t = clk.t.Add(time.Hour)
-	srv2.Tick(ctx)
+	api2.failPrice = 0
+	if err := srv2.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if api2.priced[20] != 1 {
 		t.Errorf("price calls after an hour = %d, want 1", api2.priced[20])
+	}
+	if _, body := get(t, srv2.Handler(), "/wardrobe"); strings.Contains(body, "Last prices refresh failed") {
+		t.Error("a good prices run should clear the error banner")
+	}
+}
+
+// A run that succeeds clears its error even when shutdown cancels the context just
+// after it saved; a run that fails because of shutdown leaves the old error alone.
+func TestRunClearsErrorDespiteShutdown(t *testing.T) {
+	srv, _, _ := newTestServer(t, openStore(t, true))
+	bg := context.Background()
+	if err := srv.store.SetError(bg, store.JobPrices, "old failure"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	err := srv.run(ctx, store.JobPrices, false, func(time.Time) error {
+		cancel() // shutdown begins after the save
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := srv.store.Errors(bg); e.Prices != "" {
+		t.Errorf("prices error = %q, want it cleared", e.Prices)
+	}
+
+	if err := srv.store.SetError(bg, store.JobChest, "old failure"); err != nil {
+		t.Fatal(err)
+	}
+	srv.run(ctx, store.JobChest, false, func(time.Time) error { return ctx.Err() })
+	if e, _ := srv.store.Errors(bg); e.Chest != "old failure" {
+		t.Errorf("chest error = %q, want the old one kept", e.Chest)
 	}
 }
 

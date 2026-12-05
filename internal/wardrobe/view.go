@@ -76,8 +76,14 @@ type Row struct {
 	// Orders are our orders on the skin, highest bid first. The pages show only the
 	// highest, the one closest to winning, and count the rest.
 	Orders []OrderRow
-	// Status is the standing of our highest bid on the skin.
-	Status Status
+}
+
+// Status is the standing of our highest bid on the skin.
+func (r Row) Status() Status {
+	if o := r.Order(); o != nil {
+		return o.Status
+	}
+	return StatusNoOrder
 }
 
 // Order is our highest bid on the skin, nil when there are none.
@@ -109,9 +115,11 @@ type DeliveryRow struct {
 
 type View struct {
 	Limit int
-	// Delivery are delivery box items that unlock a locked GWU skin, by skin name.
+	// Delivery are delivery box items that unlock a GWU skin we haven't unlocked yet, by
+	// skin name.
 	Delivery []DeliveryRow
-	// Cheapest is the Limit cheapest unowned Guaranteed Wardrobe Unlock skins.
+	// Cheapest is the Limit cheapest priced Guaranteed Wardrobe Unlock skins neither
+	// unlocked nor bought.
 	Cheapest []Row
 	// CheapestCost is the sum of Cost over Cheapest.
 	CheapestCost int
@@ -133,11 +141,11 @@ type View struct {
 func BuildView(c Catalog, snap Snapshot, limit int) View {
 	v := View{Limit: limit}
 	skinItems := c.skinItems()
-	locked := c.locked(snap)
+	state := c.unlockState(snap)
 	v.Delivery = c.deliveryRows(snap)
 
 	var ordersBySkin map[Key][]OrderRow
-	ordersBySkin, v.Redundant, v.OtherOrders = groupOrders(c, snap, locked)
+	ordersBySkin, v.Redundant, v.OtherOrders = groupOrders(c, snap, missing(state))
 
 	var candidates []Row
 	for _, sk := range c.Skins {
@@ -146,11 +154,11 @@ func BuildView(c Catalog, snap Snapshot, limit int) View {
 			continue
 		}
 		v.GWUTotal++
-		if snap.Owned[sk.ID] {
+		switch state(sk.ID) {
+		case UnlockOwned:
 			v.GWUOwned++
 			continue
-		}
-		if !locked(sk.ID) { // bought
+		case UnlockBought:
 			continue
 		}
 		if r := skinRow(sk, skinItems[sk.ID], c, snap.Prices, ordersBySkin[sk.ID]); r.Cost > 0 {
@@ -179,7 +187,7 @@ func BuildView(c Catalog, snap Snapshot, limit int) View {
 	}
 	// Orders needing attention first, then by price.
 	slices.SortFunc(v.Others, func(a, b Row) int {
-		return cmp.Or(cmp.Compare(attention(a.Status), attention(b.Status)), byCost(a, b))
+		return cmp.Or(cmp.Compare(attention(a.Status()), attention(b.Status())), byCost(a, b))
 	})
 	return v
 }
@@ -227,17 +235,44 @@ func groupOrders(c Catalog, snap Snapshot, locked func(Key) bool) (bySkin map[Ke
 	return bySkin, redundant, other
 }
 
-// locked reports which skins the account still needs: not unlocked, and not bought.
-// A skin with an item in the delivery box counts as bought, because collecting the
-// item unlocks it. Every "is this skin still wanted" check goes through locked.
-func (c Catalog) locked(snap Snapshot) func(Key) bool {
+// UnlockState is where the account stands with a skin.
+type UnlockState int
+
+const (
+	UnlockMissing UnlockState = iota // still needed
+	UnlockOwned                      // unlocked
+	// Bought is an item for the skin waiting in the delivery box: collecting it
+	// unlocks the skin.
+	UnlockBought
+)
+
+// unlockState reports where the account stands with each skin. Every "is this skin
+// still wanted" check goes through it, or through locked.
+func (c Catalog) unlockState(snap Snapshot) func(Key) UnlockState {
 	bought := map[Key]bool{}
 	for itemID := range snap.Delivery {
 		for _, id := range c.Items[itemID].Skins {
 			bought[id] = true
 		}
 	}
-	return func(skin Key) bool { return !snap.Owned[skin] && !bought[skin] }
+	return func(skin Key) UnlockState {
+		switch {
+		case snap.Owned[skin]:
+			return UnlockOwned
+		case bought[skin]:
+			return UnlockBought
+		default:
+			return UnlockMissing
+		}
+	}
+}
+
+// locked reports which skins the account still needs: neither unlocked nor bought.
+func (c Catalog) locked(snap Snapshot) func(Key) bool { return missing(c.unlockState(snap)) }
+
+// missing reports which skins are UnlockMissing, from an unlockState already built.
+func missing(state func(Key) UnlockState) func(Key) bool {
+	return func(skin Key) bool { return state(skin) == UnlockMissing }
 }
 
 // deliveryRows lists the delivery box items that unlock a GWU skin we don't have, by
@@ -266,17 +301,12 @@ func (c Catalog) deliveryRows(snap Snapshot) []DeliveryRow {
 	return delivery
 }
 
-func byCost(a, b Row) int {
-	return cmp.Or(cmp.Compare(a.Cost, b.Cost), cmp.Compare(a.Skin.Name, b.Skin.Name), compareKeys(a.Skin.ID, b.Skin.ID))
-}
+func byCost(a, b Row) int { return cmp.Or(cmp.Compare(a.Cost, b.Cost), compareSkins(a.Skin, b.Skin)) }
 
 // skinRow picks the cheapest priced item for the skin. Cost is 0 when no item has
 // any buy orders or sell listings; Item is then the lowest-id item, if any.
 func skinRow(sk Skin, itemIDs []int, c Catalog, prices map[int]Price, orders []OrderRow) Row {
 	r := Row{Skin: sk, Orders: orders}
-	if o := r.Order(); o != nil {
-		r.Status = o.Status
-	}
 	for _, id := range itemIDs {
 		p, ok := prices[id]
 		if !ok {

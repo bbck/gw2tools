@@ -120,3 +120,20 @@ func TestPriceCandidatesIncludeTicketMinis(t *testing.T) {
 		t.Errorf("keep = %v, want %v", keep, want)
 	}
 }
+
+func TestCheaperToBuy(t *testing.T) {
+	for _, tc := range []struct {
+		sell, value int
+		want        bool
+	}{
+		{sell: 800, value: 850, want: true},
+		{sell: 850, value: 850},
+		{sell: 1000, value: 850},
+		{sell: 0, value: 850}, // not on the trading post
+	} {
+		r := TicketRow{Price: Price{SellPrice: tc.sell}, TicketsValue: tc.value}
+		if got := r.CheaperToBuy(); got != tc.want {
+			t.Errorf("sell %d, tickets value %d: cheaper to buy = %v, want %v", tc.sell, tc.value, got, tc.want)
+		}
+	}
+}

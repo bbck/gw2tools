@@ -118,9 +118,7 @@ type ItemDetails struct {
 
 // AccountSkins returns the skin ids unlocked on the account. Needs the "unlocks" permission.
 func (c *Client) AccountSkins(ctx context.Context) ([]int, error) {
-	var ids []int
-	_, err := c.get(ctx, "/v2/account/skins", nil, true, &ids)
-	return ids, err
+	return getOne[[]int](ctx, c, "/v2/account/skins", nil, true)
 }
 
 // AccountFinisher is a finisher on the account. Permanent is false for finishers
@@ -132,9 +130,7 @@ type AccountFinisher struct {
 
 // AccountFinishers returns the finishers on the account. Needs the "unlocks" permission.
 func (c *Client) AccountFinishers(ctx context.Context) ([]AccountFinisher, error) {
-	var fs []AccountFinisher
-	_, err := c.get(ctx, "/v2/account/finishers", nil, true, &fs)
-	return fs, err
+	return getOne[[]AccountFinisher](ctx, c, "/v2/account/finishers", nil, true)
 }
 
 // Finisher is a finisher from /v2/finishers, with the items that unlock it.
@@ -146,17 +142,13 @@ type Finisher struct {
 
 // Finishers returns every finisher, in one request.
 func (c *Client) Finishers(ctx context.Context) ([]Finisher, error) {
-	var fs []Finisher
-	_, err := c.get(ctx, "/v2/finishers", url.Values{"ids": {"all"}}, false, &fs)
-	return fs, err
+	return getOne[[]Finisher](ctx, c, "/v2/finishers", url.Values{"ids": {"all"}}, false)
 }
 
 // AccountMinis returns the ids of the minis unlocked on the account. Needs the
 // "unlocks" permission.
 func (c *Client) AccountMinis(ctx context.Context) ([]int, error) {
-	var ids []int
-	_, err := c.get(ctx, "/v2/account/minis", nil, true, &ids)
-	return ids, err
+	return getOne[[]int](ctx, c, "/v2/account/minis", nil, true)
 }
 
 // CurrentBuys returns every open buy order on the account. Needs the "tradingpost" permission.
@@ -242,9 +234,7 @@ func (c *Client) Skins(ctx context.Context, ids []int) ([]Skin, error) {
 
 // CommerceItemIDs returns the ids of every item that can be traded on the trading post.
 func (c *Client) CommerceItemIDs(ctx context.Context) ([]int, error) {
-	var ids []int
-	_, err := c.get(ctx, "/v2/commerce/prices", nil, false, &ids)
-	return ids, err
+	return getOne[[]int](ctx, c, "/v2/commerce/prices", nil, false)
 }
 
 // Prices returns trading post prices. Ids the API does not know are skipped.
@@ -260,6 +250,13 @@ func (c *Client) Listings(ctx context.Context, ids []int) ([]Listing, error) {
 // Items returns item details. Ids the API does not know are skipped.
 func (c *Client) Items(ctx context.Context, ids []int) ([]Item, error) {
 	return getBatched[Item](ctx, c, "/v2/items", ids)
+}
+
+// getOne fetches a single response of type T.
+func getOne[T any](ctx context.Context, c *Client, path string, q url.Values, auth bool) (T, error) {
+	var out T
+	_, err := c.get(ctx, path, q, auth, &out)
+	return out, err
 }
 
 func getBatched[T any](ctx context.Context, c *Client, path string, ids []int) ([]T, error) {
@@ -310,14 +307,13 @@ func (c *Client) wait(ctx context.Context) error {
 func (c *Client) get(ctx context.Context, path string, q url.Values, auth bool, out any) (http.Header, error) {
 	for attempt := 0; ; attempt++ {
 		h, err := c.getOnce(ctx, path, q, auth, out)
-		if !isAPIError(err, http.StatusTooManyRequests, "") || attempt >= maxRetries {
+		e, ok := errors.AsType[*APIError](err)
+		if !ok || e.Status != http.StatusTooManyRequests || attempt >= maxRetries {
 			return h, err
 		}
 		backoff := c.RetryBackoff * time.Duration(1<<attempt)
-		if e, _ := errors.AsType[*APIError](err); e != nil {
-			if s, err := strconv.Atoi(e.retryAfter); err == nil && s > 0 {
-				backoff = time.Duration(s) * time.Second
-			}
+		if s, err := strconv.Atoi(e.retryAfter); err == nil && s > 0 {
+			backoff = time.Duration(s) * time.Second
 		}
 		if err := sleep(ctx, backoff); err != nil {
 			return nil, err

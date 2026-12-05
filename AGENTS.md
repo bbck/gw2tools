@@ -17,10 +17,10 @@ gw2tools is a personal website for tracking things in Guild Wars 2. It is a sing
 - `main.go`: `serve` (default) and `seed` subcommands
 - `internal/gw2`: GW2 API client
 - `internal/store`: SQLite storage; schema in `migrations/`
-- `internal/wardrobe`: orders and prices refresh (live API data), and view logic (ranking, order status, Black Lion sets)
+- `internal/wardrobe`: the unlock catalogue and account state types, orders and prices refresh (live API data), and view logic (ranking, order status, Black Lion sets, claim tickets)
 - `internal/seed`: builds the static skin, finisher, mini, item and weapon set catalogue
 - `internal/wiki`: reads the current Black Lion Chest sets (server) and the claim ticket minis (seed) from the GW2 wiki
-- `internal/web`: HTTP handlers, `templates/`, and `static/` (embedded into the binary)
+- `internal/web`: HTTP handlers, `templates/`, and `static/` (embedded into the binary), and the refresh scheduler (`refresh.go`; each refresh is a `store.Job` run through `Server.run`, which records its attempt and error)
 
 ### Data
 

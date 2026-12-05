@@ -3,7 +3,6 @@ package wardrobe
 import (
 	"cmp"
 	"slices"
-	"strings"
 )
 
 // SetRow is one Black Lion weapon set and what it takes to complete it.
@@ -70,19 +69,19 @@ func BuildSets(c Catalog, snap Snapshot) SetsView {
 		inChest[NameKey(name)] = true
 	}
 	skinItems := c.skinItems()
-	locked := c.locked(snap)
-	bySkin, _, _ := groupOrders(c, snap, locked)
+	state := c.unlockState(snap)
+	bySkin, _, _ := groupOrders(c, snap, missing(state))
 
 	for _, set := range c.Sets {
 		r := SetRow{Set: set, InChest: inChest[NameKey(set.Name)]}
 		orders := map[int]bool{} // ids of our orders on Missing skins
 		for _, skinID := range set.Skins {
 			id := SkinKey(skinID)
-			switch {
-			case snap.Owned[id]:
+			switch state(id) {
+			case UnlockOwned:
 				r.Owned++
 				continue
-			case !locked(id):
+			case UnlockBought:
 				r.Bought++
 				continue
 			}
@@ -97,7 +96,7 @@ func BuildSets(c Catalog, snap Snapshot) SetsView {
 			for _, o := range row.Orders {
 				orders[o.ID] = true
 			}
-			r.Status = mostUrgent(r.Status, row.Status)
+			r.Status = mostUrgent(r.Status, row.Status())
 			r.Missing = append(r.Missing, row)
 		}
 		r.Orders = len(orders)
@@ -114,12 +113,6 @@ func BuildSets(c Catalog, snap Snapshot) SetsView {
 			cmp.Compare(a.Set.Name, b.Set.Name), cmp.Compare(a.Set.ID, b.Set.ID))
 	})
 	return v
-}
-
-// NameKey matches names from the wiki to those from the API, which may differ in
-// case or apostrophe style.
-func NameKey(name string) string {
-	return strings.ToLower(strings.ReplaceAll(name, "’", "'"))
 }
 
 func setGroup(r SetRow) int {

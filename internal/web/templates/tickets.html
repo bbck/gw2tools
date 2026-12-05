@@ -47,7 +47,7 @@
     <td class="num">{{.Cost}}</td>
     <td class="num">{{coins .TicketsValue}}</td>
     <td class="num">{{if .Item.ID}}{{coins .Price.SellPrice}}{{else}}<span class="none">Not on the trading post</span>{{end}}</td>
-    <td>{{if and .Price.SellPrice (lt .Price.SellPrice .TicketsValue)}}<span class="badge top" title="Buying it costs less than its tickets would raise">Cheaper to buy</span>{{end}}</td>
+    <td>{{if .CheaperToBuy}}<span class="badge top" title="Buying it costs less than its tickets would raise">Cheaper to buy</span>{{end}}</td>
   </tr>
   {{end}}
   </tbody>

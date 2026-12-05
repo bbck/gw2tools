@@ -30,6 +30,12 @@ type TicketRow struct {
 	TicketsValue int
 }
 
+// CheaperToBuy reports whether buying the mini on the trading post costs less than its
+// tickets would raise spent on the best mini to sell.
+func (r TicketRow) CheaperToBuy() bool {
+	return r.Price.SellPrice > 0 && r.Price.SellPrice < r.TicketsValue
+}
+
 // PerTicket is Listing per ticket spent.
 func (r TicketRow) PerTicket() int { return perTicket(r.Listing, r.Cost) }
 
@@ -74,11 +80,11 @@ func (v TicketsView) BestPerTicket() int {
 // page.
 func BuildTickets(c Catalog, snap Snapshot, limit int) TicketsView {
 	v := TicketsView{Limit: limit, Total: len(c.Tickets)}
-	locked := c.locked(snap)
+	state := c.unlockState(snap)
 	for _, tm := range c.Tickets {
 		key := MiniKey(tm.Mini)
-		r := TicketRow{Mini: c.Skins[key], Item: c.Items[tm.Item], Cost: tm.Cost, Owned: snap.Owned[key]}
-		r.Bought = !r.Owned && !locked(key)
+		st := state(key)
+		r := TicketRow{Mini: c.Skins[key], Item: c.Items[tm.Item], Cost: tm.Cost, Owned: st == UnlockOwned, Bought: st == UnlockBought}
 		if p, ok := snap.Prices[tm.Item]; ok {
 			r.Price = p
 			r.Listing, r.Instant = afterFees(p.SellPrice), afterFees(p.BuyPrice)
@@ -102,7 +108,7 @@ func BuildTickets(c Catalog, snap Snapshot, limit int) TicketsView {
 	}
 	slices.SortFunc(v.Sell, func(a, b TicketRow) int {
 		return cmp.Or(cmp.Compare(b.PerTicket(), a.PerTicket()), cmp.Compare(b.InstantPerTicket(), a.InstantPerTicket()),
-			cmp.Compare(a.Mini.Name, b.Mini.Name), cmp.Compare(a.Mini.ID.ID, b.Mini.ID.ID))
+			compareSkins(a.Mini, b.Mini))
 	})
 	if len(v.Sell) > limit {
 		v.Sell = v.Sell[:limit]
@@ -115,7 +121,7 @@ func BuildTickets(c Catalog, snap Snapshot, limit int) TicketsView {
 		v.Missing[i].TicketsValue = v.Missing[i].Cost * best
 	}
 	slices.SortFunc(v.Missing, func(a, b TicketRow) int {
-		return cmp.Or(cmp.Compare(a.Cost, b.Cost), cmp.Compare(a.Mini.Name, b.Mini.Name), cmp.Compare(a.Mini.ID.ID, b.Mini.ID.ID))
+		return cmp.Or(cmp.Compare(a.Cost, b.Cost), compareSkins(a.Mini, b.Mini))
 	})
 	return v
 }

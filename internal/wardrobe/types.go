@@ -1,9 +1,11 @@
-// Package wardrobe tracks trading post buy orders for items that unlock wardrobe skins,
-// finishers and minis.
+// Package wardrobe holds the unlock catalogue and account state, the refreshes that keep
+// them current, and the page views built from them: trading post buy orders for
+// wardrobe skins, finishers and minis, Black Lion weapon sets, and claim ticket minis.
 package wardrobe
 
 import (
 	"cmp"
+	"strings"
 	"time"
 )
 
@@ -28,6 +30,15 @@ func FinisherKey(id int) Key { return Key{KindFinisher, id} }
 func MiniKey(id int) Key     { return Key{KindMini, id} }
 
 func compareKeys(a, b Key) int { return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID)) }
+
+// compareSkins orders skins by name, then key.
+func compareSkins(a, b Skin) int { return cmp.Or(cmp.Compare(a.Name, b.Name), compareKeys(a.ID, b.ID)) }
+
+// NameKey matches names from the wiki to those from the API, which may differ in
+// case or apostrophe style.
+func NameKey(name string) string {
+	return strings.ToLower(strings.ReplaceAll(name, "’", "'"))
+}
 
 // Skin is an unlock from the seeded catalogue: a wardrobe skin, a finisher or a mini.
 // The code calls them all skins; Key.Kind tells them apart.
@@ -76,18 +87,19 @@ type Catalog struct {
 
 // Index precomputes the skin index of a catalogue that is reused across requests, so
 // pages don't rebuild it from every item on each render.
-func (c *Catalog) Index() {
-	c.itemsBySkin = nil
-	c.itemsBySkin = c.skinItems()
-}
+func (c *Catalog) Index() { c.itemsBySkin = indexItems(c.Items) }
 
-// skinItems indexes the catalogue by skin.
+// skinItems is the catalogue's items by the skins they unlock.
 func (c Catalog) skinItems() map[Key][]int {
 	if c.itemsBySkin != nil {
 		return c.itemsBySkin
 	}
+	return indexItems(c.Items)
+}
+
+func indexItems(items map[int]Item) map[Key][]int {
 	out := make(map[Key][]int)
-	for _, it := range c.Items {
+	for _, it := range items {
 		for _, s := range it.Skins {
 			out[s] = append(out[s], it.ID)
 		}

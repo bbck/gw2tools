@@ -92,8 +92,8 @@ func TestSetsOrdersBoughtAndUnpriced(t *testing.T) {
 	}
 	// Each skin's status is its highest bid's: skin 1's 300c order is top.
 	for _, m := range cheap.Missing {
-		if want := map[Key]Status{sk(1): StatusTop, sk(2): StatusOutbid}[m.Skin.ID]; m.Status != want {
-			t.Errorf("skin %v status = %v, want %v", m.Skin.ID, m.Status, want)
+		if want := map[Key]Status{sk(1): StatusTop, sk(2): StatusOutbid}[m.Skin.ID]; m.Status() != want {
+			t.Errorf("skin %v status = %v, want %v", m.Skin.ID, m.Status(), want)
 		}
 	}
 	pricey := byName["Pricey"]

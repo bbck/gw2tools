@@ -4,7 +4,6 @@ package web
 import (
 	"context"
 	"embed"
-	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -16,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bbck/gw2tools/internal/gw2"
 	"github.com/bbck/gw2tools/internal/store"
 	"github.com/bbck/gw2tools/internal/wardrobe"
 )
@@ -60,7 +58,7 @@ type Server struct {
 	now       func() time.Time
 	intervals Intervals
 
-	mu      sync.Mutex // serialises refreshes
+	mu      sync.Mutex // serialises refreshes, should Tick ever be called concurrently
 	pricing atomic.Bool
 
 	catMu       sync.Mutex
@@ -86,152 +84,36 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/wardrobe", http.StatusFound)
 	})
-	mux.HandleFunc("GET /wardrobe", s.wardrobe)
-	mux.HandleFunc("GET /black-lion", s.sets)
-	mux.HandleFunc("GET /tickets", s.tickets)
+	mux.HandleFunc("GET /wardrobe", s.view("wardrobe.html", func(c wardrobe.Catalog, snap wardrobe.Snapshot, n int) any {
+		return wardrobe.BuildView(c, snap, n)
+	}))
+	mux.HandleFunc("GET /black-lion", s.view("sets.html", func(c wardrobe.Catalog, snap wardrobe.Snapshot, _ int) any {
+		return wardrobe.BuildSets(c, snap)
+	}))
+	mux.HandleFunc("GET /tickets", s.view("tickets.html", func(c wardrobe.Catalog, snap wardrobe.Snapshot, n int) any {
+		return wardrobe.BuildTickets(c, snap, n)
+	}))
 	return mux
 }
 
-// RunScheduler runs Tick now and then every orders interval until ctx is done.
-func (s *Server) RunScheduler(ctx context.Context) {
-	t := time.NewTicker(s.intervals.Orders)
-	defer t.Stop()
-	for {
-		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
-			s.log.Error("refresh failed", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
-}
-
-// Tick refreshes orders, then prices if the last prices refresh attempt, successful
-// or not, is at least the prices interval old, then the Black Lion Chest sets if they
-// were last attempted before the latest midnight UTC. Attempts are stored, so restarts
-// do not cause extra refreshes.
-func (s *Server) Tick(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	cat, seeded, err := s.loadCatalog(ctx)
-	if err != nil {
-		return err
-	}
-	if seeded.IsZero() {
-		s.log.Warn("skipping refresh: catalogue not seeded, run `mise run seed`")
-		return nil
-	}
-	return errors.Join(s.refreshOrders(ctx, cat), s.maybeRefreshPrices(ctx, cat), s.maybeRefreshChest(ctx))
-}
-
-// maybeRefreshPrices prices against the stored account state, which the orders
-// refresh has just saved (or, if it failed, the last good one).
-func (s *Server) maybeRefreshPrices(ctx context.Context, cat wardrobe.Catalog) error {
-	tried, err := s.store.PricesAttemptedAt(ctx)
-	if err != nil || s.now().Sub(tried) < s.intervals.Prices {
-		return err
-	}
-	snap, err := s.store.LoadSnapshot(ctx)
-	if err != nil {
-		return err
-	}
-	return s.refreshPrices(ctx, cat, snap)
-}
-
-// maybeRefreshChest asks the wiki which weapon sets are in the Black Lion Chest, once
-// a day: on the first tick after midnight UTC, which leaves the wiki time to catch up
-// with a game update. A server that was down at midnight checks when it starts.
-func (s *Server) maybeRefreshChest(ctx context.Context) error {
-	tried, err := s.store.ChestAttemptedAt(ctx)
-	if err != nil || !tried.Before(lastMidnightUTC(s.now())) {
-		return err
-	}
-	start := s.now()
-	// Recorded before the request, so a failing check waits a full interval.
-	if err := s.store.SetChestAttempt(ctx, start); err != nil {
-		return fmt.Errorf("chest: recording attempt: %w", err)
-	}
-	sets, err := s.chest.ChestSets(ctx)
-	if err == nil {
-		err = s.store.SaveChestSets(ctx, sets)
-	}
-	if err != nil {
-		s.recordError(ctx, s.store.SetChestError, err)
-		return fmt.Errorf("chest: %w", err)
-	}
-	s.log.Info("checked black lion chest", "sets", sets)
-	return nil
-}
-
-func (s *Server) refreshOrders(ctx context.Context, cat wardrobe.Catalog) error {
-	start := s.now()
-	u, err := wardrobe.RefreshOrders(ctx, s.api, cat, start)
-	if err == nil {
-		// Saving clears the last error, so a ties error is recorded after it.
-		if err = s.store.SaveOrders(ctx, u); err == nil {
-			err = u.TiesErr
-		}
-	}
-	if err != nil {
-		s.recordError(ctx, s.store.SetOrdersError, err)
-		return fmt.Errorf("orders: %w", err)
-	}
-	s.log.Info("refreshed orders", "unlocked", len(u.Owned), "orders", len(u.Orders), "delivery_items", len(u.Delivery), "took", s.now().Sub(start).Round(time.Millisecond))
-	return nil
-}
-
-func (s *Server) refreshPrices(ctx context.Context, cat wardrobe.Catalog, snap wardrobe.Snapshot) error {
-	s.pricing.Store(true)
-	defer s.pricing.Store(false)
-	start := s.now()
-	// Recorded before any request, so a failing refresh waits a full interval.
-	if err := s.store.SetPricesAttempt(ctx, start); err != nil {
-		return fmt.Errorf("prices: recording attempt: %w", err)
-	}
-	ids, keep := wardrobe.PriceCandidates(cat, snap)
-	s.log.Info("refreshing prices", "items", len(ids), "requests", gw2.Requests(len(ids)))
-	prices, err := wardrobe.FetchPrices(ctx, s.api, ids)
-	if err == nil {
-		err = s.store.SavePrices(ctx, keep, prices, start)
-	}
-	if err != nil {
-		s.recordError(ctx, s.store.SetPricesError, err)
-		return fmt.Errorf("prices: %w", err)
-	}
-	s.log.Info("refreshed prices", "prices", len(prices), "took", s.now().Sub(start).Round(time.Millisecond))
-	return nil
-}
-
-// recordError stores a refresh error for the page banner. Errors caused by shutting
-// down are not recorded.
-func (s *Server) recordError(ctx context.Context, set func(context.Context, string) error, err error) {
-	if ctx.Err() != nil {
-		return
-	}
-	if serr := set(ctx, err.Error()); serr != nil {
-		s.log.Error("recording refresh error", "err", serr)
-	}
-}
-
-func (s *Server) loadCatalog(ctx context.Context) (wardrobe.Catalog, time.Time, error) {
+// loadCatalog returns the seeded catalogue, cached until the next seed, and whether
+// there is one.
+func (s *Server) loadCatalog(ctx context.Context) (wardrobe.Catalog, bool, error) {
 	seeded, err := s.store.SeededAt(ctx)
 	if err != nil {
-		return wardrobe.Catalog{}, seeded, err
+		return wardrobe.Catalog{}, false, err
 	}
 	s.catMu.Lock()
 	defer s.catMu.Unlock()
-	if s.catalog.Skins == nil || !seeded.Equal(s.catalogSeed) {
+	if !seeded.Equal(s.catalogSeed) {
 		cat, err := s.store.LoadCatalog(ctx)
 		if err != nil {
-			return cat, seeded, err
+			return cat, false, err
 		}
 		cat.Index() // reused by every render until the next seed
 		s.catalog, s.catalogSeed = cat, seeded
 	}
-	return s.catalog, seeded, nil
+	return s.catalog, !seeded.IsZero(), nil
 }
 
 // navLinks are the pages, in nav order. Each page's title is its label.
@@ -274,12 +156,12 @@ func (s *Server) load(r *http.Request) (wardrobe.Catalog, wardrobe.Snapshot, pag
 	if ps.Errors, err = s.store.Errors(ctx); err != nil {
 		return cat, snap, ps, err
 	}
-	tried, err := s.store.PricesAttemptedAt(ctx)
+	tried, err := s.store.AttemptedAt(ctx, store.JobPrices)
 	if err != nil {
 		return cat, snap, ps, err
 	}
 	ps.OrdersAt, ps.PricesAt = snap.OrdersAt, snap.PricesAt
-	ps.Seeded, ps.Pricing, ps.Now = !seeded.IsZero(), s.pricing.Load(), s.now()
+	ps.Seeded, ps.Pricing, ps.Now = seeded, s.pricing.Load(), s.now()
 	if !tried.IsZero() {
 		ps.NextPrices = tried.Add(s.intervals.Prices)
 	}
@@ -293,10 +175,23 @@ func (s *Server) render(w http.ResponseWriter, name string, page any) {
 	}
 }
 
-type wardrobePage struct {
+// page is what every page template renders: the shared state and the page's view.
+type page struct {
 	pageState
-	View   wardrobe.View
-	Limits []int
+	View any
+}
+
+// view serves the page rendered by template name from the view build makes of the
+// catalogue, the snapshot and the "Show" limit (which pages without one ignore).
+func (s *Server) view(name string, build func(cat wardrobe.Catalog, snap wardrobe.Snapshot, limit int) any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cat, snap, ps, err := s.load(r)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		s.render(w, name, page{pageState: ps, View: build(cat, snap, limitParam(r))})
+	}
 }
 
 // limitParam is the page's "Show" choice, from ?n=.
@@ -305,46 +200,6 @@ func limitParam(r *http.Request) int {
 		return min(n, maxLimit)
 	}
 	return defaultLimit
-}
-
-func (s *Server) wardrobe(w http.ResponseWriter, r *http.Request) {
-	limit := limitParam(r)
-	cat, snap, ps, err := s.load(r)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.render(w, "wardrobe.html", wardrobePage{pageState: ps, View: wardrobe.BuildView(cat, snap, limit), Limits: limitOptions(limit)})
-}
-
-type setsPage struct {
-	pageState
-	View wardrobe.SetsView
-}
-
-func (s *Server) sets(w http.ResponseWriter, r *http.Request) {
-	cat, snap, ps, err := s.load(r)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.render(w, "sets.html", setsPage{pageState: ps, View: wardrobe.BuildSets(cat, snap)})
-}
-
-type ticketsPage struct {
-	pageState
-	View   wardrobe.TicketsView
-	Limits []int
-}
-
-func (s *Server) tickets(w http.ResponseWriter, r *http.Request) {
-	limit := limitParam(r)
-	cat, snap, ps, err := s.load(r)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.render(w, "tickets.html", ticketsPage{pageState: ps, View: wardrobe.BuildTickets(cat, snap, limit), Limits: limitOptions(limit)})
 }
 
 // limitOptions are the "Show" choices, including the current limit so the select
@@ -363,13 +218,9 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-func lastMidnightUTC(t time.Time) time.Time {
-	y, m, d := t.UTC().Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-}
-
 var funcs = template.FuncMap{
 	"nav":      func() any { return navLinks },
+	"limits":   limitOptions,
 	"coins":    coins,
 	"ago":      ago,
 	"until":    until,

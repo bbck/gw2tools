@@ -100,16 +100,6 @@ func TestOrdersAndPrices(t *testing.T) {
 	t1 := time.Unix(1_800_000_000, 0).UTC()
 	t2 := t1.Add(time.Minute)
 
-	if err := s.SetOrdersError(ctx, "boom"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetPricesError(ctx, "bang"); err != nil {
-		t.Fatal(err)
-	}
-	if e, _ := s.Errors(ctx); e.Orders != "boom" || e.Prices != "bang" {
-		t.Fatalf("errors = %+v", e)
-	}
-
 	err := s.SaveOrders(ctx, wardrobe.OrdersUpdate{
 		At:       t1,
 		Owned:    []wardrobe.Key{wardrobe.SkinKey(1), wardrobe.SkinKey(5)},
@@ -165,10 +155,6 @@ func TestOrdersAndPrices(t *testing.T) {
 	if _, ok := snap.Prices[10]; ok {
 		t.Error("price for item 10 kept after its order went away")
 	}
-	if e, _ := s.Errors(ctx); e != (Errors{}) {
-		t.Errorf("errors not cleared: %+v", e)
-	}
-
 	seen := firstSeen(t, s)
 	if !seen[wardrobe.SkinKey(1)].Equal(t1) || !seen[wardrobe.SkinKey(6)].Equal(t2) || !seen[wardrobe.FinisherKey(1)].Equal(t2) {
 		t.Errorf("first seen = %v", seen)
@@ -193,16 +179,46 @@ func firstSeen(t *testing.T, s *Store) map[wardrobe.Key]time.Time {
 	return out
 }
 
-func TestPricesAttempt(t *testing.T) {
+func TestJobAttemptsAndErrors(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
 	at := time.Unix(1_800_000_000, 0).UTC()
-	if err := s.SetPricesAttempt(ctx, at); err != nil {
+	if got, err := s.AttemptedAt(ctx, JobPrices); err != nil || !got.IsZero() {
+		t.Fatalf("attempted before any run = %v, %v", got, err)
+	}
+	if err := s.SetAttempt(ctx, JobPrices, at); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.PricesAttemptedAt(ctx)
-	if err != nil || !got.Equal(at) {
-		t.Errorf("attempted = %v, %v", got, err)
+	if err := s.SetAttempt(ctx, JobChest, at.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.AttemptedAt(ctx, JobPrices); err != nil || !got.Equal(at) {
+		t.Errorf("prices attempted = %v, %v", got, err)
+	}
+	if got, err := s.AttemptedAt(ctx, JobChest); err != nil || !got.Equal(at.Add(time.Hour)) {
+		t.Errorf("chest attempted = %v, %v", got, err)
+	}
+	// The keys are the ones existing databases already use.
+	if v, err := metaValue(ctx, s.db, "prices_attempted_at"); err != nil || v != "1800000000" {
+		t.Errorf("prices_attempted_at = %q, %v", v, err)
+	}
+
+	for job, msg := range map[Job]string{JobOrders: "boom", JobPrices: "bang", JobChest: "wiki down"} {
+		if err := s.SetError(ctx, job, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e, _ := s.Errors(ctx); e != (Errors{Orders: "boom", Prices: "bang", Chest: "wiki down"}) {
+		t.Errorf("errors = %+v", e)
+	}
+	if v, _ := metaValue(ctx, s.db, "orders_error"); v != "boom" {
+		t.Errorf("orders_error = %q", v)
+	}
+	if err := s.SetError(ctx, JobPrices, ""); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := s.Errors(ctx); e != (Errors{Orders: "boom", Chest: "wiki down"}) {
+		t.Errorf("errors after clearing prices = %+v", e)
 	}
 }
 
@@ -263,28 +279,12 @@ func TestChestSets(t *testing.T) {
 	if snap, err := s.LoadSnapshot(ctx); err != nil || snap.Chest != nil {
 		t.Fatalf("snapshot before any check = %+v, %v", snap, err)
 	}
-	at := time.Unix(1_800_000_000, 0).UTC()
-	if err := s.SetChestAttempt(ctx, at); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.ChestAttemptedAt(ctx); err != nil || !got.Equal(at) {
-		t.Errorf("attempted = %v, %v", got, err)
-	}
-	if err := s.SetChestError(ctx, "wiki down"); err != nil {
-		t.Fatal(err)
-	}
-	if e, _ := s.Errors(ctx); e.Chest != "wiki down" || e.Orders != "" {
-		t.Errorf("errors = %+v", e)
-	}
 	if err := s.SaveChestSets(ctx, []string{"Foefire", "Calligrapher's"}); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := s.LoadSnapshot(ctx)
 	if err != nil || !reflect.DeepEqual(snap.Chest, []string{"Foefire", "Calligrapher's"}) {
 		t.Errorf("chest = %q, %v", snap.Chest, err)
-	}
-	if e, _ := s.Errors(ctx); e.Chest != "" {
-		t.Errorf("chest error not cleared: %q", e.Chest)
 	}
 }
 

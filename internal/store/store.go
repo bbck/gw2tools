@@ -23,17 +23,12 @@ import (
 var migrationFS embed.FS
 
 const (
-	metaSeededAt    = "seeded_at"
-	metaOrdersAt    = "orders_refreshed_at"
-	metaPricesAt    = "prices_refreshed_at"
-	metaPricesTried = "prices_attempted_at"
-	metaOrdersError = "orders_error"
-	metaPricesError = "prices_error"
-	metaChestSets   = "chest_sets" // JSON list of set names
-	metaChestTried  = "chest_attempted_at"
-	metaChestError  = "chest_error"
-	upsertMetaSQL   = "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
-	upsertPriceSQL  = `INSERT INTO prices
+	metaSeededAt   = "seeded_at"
+	metaOrdersAt   = "orders_refreshed_at"
+	metaPricesAt   = "prices_refreshed_at"
+	metaChestSets  = "chest_sets" // JSON list of set names
+	upsertMetaSQL  = "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+	upsertPriceSQL = `INSERT INTO prices
 		(item_id, buy_price, buy_quantity, sell_price, sell_quantity, top_buy_quantity, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (item_id) DO UPDATE SET
@@ -264,8 +259,8 @@ func (s *Store) LoadCatalog(ctx context.Context) (wardrobe.Catalog, error) {
 }
 
 // SaveOrders records the result of an orders refresh: newly unlocked skins, finishers
-// and minis are added (unlocks are never removed), buy orders are replaced, and the given prices (for the
-// items we have orders on) are upserted.
+// and minis are added (unlocks are never removed), buy orders and the delivery box are
+// replaced, and the given prices (for the items we have orders on) are upserted.
 func (s *Store) SaveOrders(ctx context.Context, u wardrobe.OrdersUpdate) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		// One statement per kind for the whole unlock list; only new unlocks are inserted.
@@ -311,10 +306,7 @@ func (s *Store) SaveOrders(ctx context.Context, u wardrobe.OrdersUpdate) error {
 				return err
 			}
 		}
-		if err := setMetaTime(ctx, tx, metaOrdersAt, u.At); err != nil {
-			return err
-		}
-		return deleteMeta(ctx, tx, metaOrdersError)
+		return setMetaTime(ctx, tx, metaOrdersAt, u.At)
 	})
 }
 
@@ -333,10 +325,7 @@ func (s *Store) SavePrices(ctx context.Context, keep []int, prices map[int]wardr
 		if err := upsertPrices(ctx, tx, prices, at); err != nil {
 			return err
 		}
-		if err := setMetaTime(ctx, tx, metaPricesAt, at); err != nil {
-			return err
-		}
-		return deleteMeta(ctx, tx, metaPricesError)
+		return setMetaTime(ctx, tx, metaPricesAt, at)
 	})
 }
 
@@ -422,38 +411,37 @@ func (s *Store) SaveChestSets(ctx context.Context, names []string) error {
 	if err != nil {
 		return err
 	}
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := setMeta(ctx, tx, metaChestSets, string(b)); err != nil {
-			return err
-		}
-		return deleteMeta(ctx, tx, metaChestError)
-	})
+	return setMeta(ctx, s.db, metaChestSets, string(b))
 }
 
-// SetChestAttempt records when a Black Lion Chest check started. Like
-// SetPricesAttempt, it is that check's schedule clock.
-func (s *Store) SetChestAttempt(ctx context.Context, at time.Time) error {
-	return setMetaTime(ctx, s.db, metaChestTried, at)
+// Job is one of the server's refreshes. Each has meta keys for when it was last
+// attempted and for its last error.
+type Job string
+
+const (
+	JobOrders Job = "orders"
+	JobPrices Job = "prices"
+	JobChest  Job = "chest" // the Black Lion Chest check
+)
+
+// SetAttempt records when a run of job started. For scheduled jobs it is the
+// schedule clock: a failing run is not retried early, even across restarts.
+func (s *Store) SetAttempt(ctx context.Context, job Job, at time.Time) error {
+	return setMetaTime(ctx, s.db, string(job)+"_attempted_at", at)
 }
 
-// ChestAttemptedAt is when the last Black Lion Chest check started, zero if never.
-func (s *Store) ChestAttemptedAt(ctx context.Context) (time.Time, error) {
-	return metaTime(ctx, s.db, metaChestTried)
+// AttemptedAt is when the last run of job started, zero if never.
+func (s *Store) AttemptedAt(ctx context.Context, job Job) (time.Time, error) {
+	return metaTime(ctx, s.db, string(job)+"_attempted_at")
 }
 
-func (s *Store) SetChestError(ctx context.Context, msg string) error {
-	return setMeta(ctx, s.db, metaChestError, msg)
-}
-
-// SetPricesAttempt records when a prices refresh started. It is the prices schedule
-// clock: a failing refresh is not retried early, even across restarts.
-func (s *Store) SetPricesAttempt(ctx context.Context, at time.Time) error {
-	return setMetaTime(ctx, s.db, metaPricesTried, at)
-}
-
-// PricesAttemptedAt is when the last prices refresh started, zero if never.
-func (s *Store) PricesAttemptedAt(ctx context.Context) (time.Time, error) {
-	return metaTime(ctx, s.db, metaPricesTried)
+// SetError records why the last run of job failed; "" clears it after a good run.
+func (s *Store) SetError(ctx context.Context, job Job, msg string) error {
+	key := string(job) + "_error"
+	if msg == "" {
+		return deleteMeta(ctx, s.db, key)
+	}
+	return setMeta(ctx, s.db, key, msg)
 }
 
 // SeededAt is when the catalogue was last seeded, zero if never.
@@ -468,26 +456,15 @@ type Errors struct {
 	Chest  string
 }
 
-func (s *Store) SetOrdersError(ctx context.Context, msg string) error {
-	return setMeta(ctx, s.db, metaOrdersError, msg)
-}
-
-func (s *Store) SetPricesError(ctx context.Context, msg string) error {
-	return setMeta(ctx, s.db, metaPricesError, msg)
-}
-
 func (s *Store) Errors(ctx context.Context) (Errors, error) {
 	var e Errors
-	dst := map[string]*string{metaOrdersError: &e.Orders, metaPricesError: &e.Prices, metaChestError: &e.Chest}
-	err := each(ctx, s.db, "SELECT key, value FROM meta WHERE key IN (?, ?, ?)", []any{metaOrdersError, metaPricesError, metaChestError}, func(rows *sql.Rows) error {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			return err
+	for job, dst := range map[Job]*string{JobOrders: &e.Orders, JobPrices: &e.Prices, JobChest: &e.Chest} {
+		var err error
+		if *dst, err = metaValue(ctx, s.db, string(job)+"_error"); err != nil {
+			return e, err
 		}
-		*dst[k] = v
-		return nil
-	})
-	return e, err
+	}
+	return e, nil
 }
 
 func upsertPrices(ctx context.Context, tx *sql.Tx, prices map[int]wardrobe.Price, at time.Time) error {
@@ -503,7 +480,7 @@ func upsertPrices(ctx context.Context, tx *sql.Tx, prices map[int]wardrobe.Price
 	return nil
 }
 
-func each(ctx context.Context, q querier, query string, args []any, fn func(*sql.Rows) error) error {
+func each(ctx context.Context, q dbtx, query string, args []any, fn func(*sql.Rows) error) error {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -518,7 +495,7 @@ func each(ctx context.Context, q querier, query string, args []any, fn func(*sql
 }
 
 // metaValue is the stored value for key, "" if there is none.
-func metaValue(ctx context.Context, q querier, key string) (string, error) {
+func metaValue(ctx context.Context, q dbtx, key string) (string, error) {
 	var v string
 	err := q.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = ?", key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -527,7 +504,7 @@ func metaValue(ctx context.Context, q querier, key string) (string, error) {
 	return v, err
 }
 
-func metaTime(ctx context.Context, q querier, key string) (time.Time, error) {
+func metaTime(ctx context.Context, q dbtx, key string) (time.Time, error) {
 	v, err := metaValue(ctx, q, key)
 	if err != nil || v == "" {
 		return time.Time{}, err
@@ -539,26 +516,23 @@ func metaTime(ctx context.Context, q querier, key string) (time.Time, error) {
 	return time.Unix(sec, 0).UTC(), nil
 }
 
-// execer and querier are satisfied by both *sql.DB and *sql.Tx.
-type execer interface {
+// dbtx is satisfied by both *sql.DB and *sql.Tx.
+type dbtx interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func setMeta(ctx context.Context, ex execer, key, value string) error {
+func setMeta(ctx context.Context, ex dbtx, key, value string) error {
 	_, err := ex.ExecContext(ctx, upsertMetaSQL, key, value)
 	return err
 }
 
-func setMetaTime(ctx context.Context, ex execer, key string, t time.Time) error {
+func setMetaTime(ctx context.Context, ex dbtx, key string, t time.Time) error {
 	return setMeta(ctx, ex, key, strconv.FormatInt(t.Unix(), 10))
 }
 
-func deleteMeta(ctx context.Context, ex execer, key string) error {
+func deleteMeta(ctx context.Context, ex dbtx, key string) error {
 	_, err := ex.ExecContext(ctx, "DELETE FROM meta WHERE key = ?", key)
 	return err
 }

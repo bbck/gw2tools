@@ -43,7 +43,7 @@
     <form method="get" action="{{.Path}}">
       <label>Show
         <select name="n" class="autosubmit">
-          {{range .Limits}}<option value="{{.}}"{{if eq . $.View.Limit}} selected{{end}}>{{.}}</option>{{end}}
+          {{range limits .View.Limit}}<option value="{{.}}"{{if eq . $.View.Limit}} selected{{end}}>{{.}}</option>{{end}}
         </select>
       </label>
       <noscript><button type="submit">Go</button></noscript>

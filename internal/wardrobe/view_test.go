@@ -121,17 +121,17 @@ func TestOrderStatuses(t *testing.T) {
 	for _, r := range v.Cheapest {
 		status[r.Skin.ID.ID] = r
 	}
-	if s := status[4].Status; s != StatusTop {
+	if s := status[4].Status(); s != StatusTop {
 		t.Errorf("skin 4 status = %v, want top", s)
 	}
-	if s := status[1].Status; s != StatusTied {
+	if s := status[1].Status(); s != StatusTied {
 		t.Errorf("skin 1 status = %v, want tied", s)
 	}
 	r := status[2]
-	if r.Status != StatusOutbid || r.Orders[0].OutbidBy != 50 || r.Orders[0].SuggestedBid != 201 {
-		t.Errorf("skin 2 = %v by %d bid %d, want outbid by 50 bid 201", r.Status, r.Orders[0].OutbidBy, r.Orders[0].SuggestedBid)
+	if r.Status() != StatusOutbid || r.Orders[0].OutbidBy != 50 || r.Orders[0].SuggestedBid != 201 {
+		t.Errorf("skin 2 = %v by %d bid %d, want outbid by 50 bid 201", r.Status(), r.Orders[0].OutbidBy, r.Orders[0].SuggestedBid)
 	}
-	if s := status[3].Status; s != StatusNoOrder {
+	if s := status[3].Status(); s != StatusNoOrder {
 		t.Errorf("skin 3 status = %v, want no order", s)
 	}
 }
@@ -175,7 +175,7 @@ func TestOthersRedundantAndIgnoredOrders(t *testing.T) {
 	}
 	v := BuildView(testCatalog(), snap, 1)
 
-	if len(v.Cheapest) != 1 || v.Cheapest[0].Skin.ID != sk(1) || v.Cheapest[0].Status != StatusTop {
+	if len(v.Cheapest) != 1 || v.Cheapest[0].Skin.ID != sk(1) || v.Cheapest[0].Status() != StatusTop {
 		t.Fatalf("cheapest = %+v", v.Cheapest)
 	}
 	// Box order 1 covers skins 3 and 4, both outside the limit; Echo order 2 is top.
@@ -188,8 +188,8 @@ func TestOthersRedundantAndIgnoredOrders(t *testing.T) {
 	if v.OthersCost != 1000+1000+100 {
 		t.Errorf("OthersCost = %d, want 2100", v.OthersCost)
 	}
-	if v.Others[0].Status != StatusOutbid || v.Others[2].Status != StatusTop {
-		t.Errorf("others statuses = %v, %v", v.Others[0].Status, v.Others[2].Status)
+	if v.Others[0].Status() != StatusOutbid || v.Others[2].Status() != StatusTop {
+		t.Errorf("others statuses = %v, %v", v.Others[0].Status(), v.Others[2].Status())
 	}
 	if len(v.Redundant) != 1 || v.Redundant[0].ID != 3 {
 		t.Errorf("redundant = %+v", v.Redundant)
@@ -206,7 +206,7 @@ func TestUnknownPrice(t *testing.T) {
 		Prices: map[int]Price{},
 	}
 	v := BuildView(testCatalog(), snap, 25)
-	if len(v.Others) != 1 || v.Others[0].Status != StatusUnknown {
+	if len(v.Others) != 1 || v.Others[0].Status() != StatusUnknown {
 		t.Fatalf("others = %+v", v.Others)
 	}
 }
@@ -232,9 +232,9 @@ func TestRowShowsHighestBid(t *testing.T) {
 	}
 	r := v.Others[0]
 	// The row's status is the highest bid's, even though the others are outbid.
-	if o := r.Order(); o == nil || o.ID != 4 || r.Status != StatusTop || r.LowerBids() != 2 || r.SameBids() != 1 {
+	if o := r.Order(); o == nil || o.ID != 4 || r.Status() != StatusTop || r.LowerBids() != 2 || r.SameBids() != 1 {
 		t.Errorf("row order = %+v, status = %v, lower = %d, same = %d; want order 4, top, 2 lower, 1 same",
-			o, r.Status, r.LowerBids(), r.SameBids())
+			o, r.Status(), r.LowerBids(), r.SameBids())
 	}
 	if v.Cheapest[0].Order() != nil || v.Cheapest[0].LowerBids() != 0 || v.Cheapest[0].SameBids() != 0 {
 		t.Errorf("skin without orders = %+v", v.Cheapest[0])
@@ -363,8 +363,8 @@ func TestFinishersAndMinisAreTrackedLikeSkins(t *testing.T) {
 	if want := []Key{watchwork, tigris, sk(4)}; !slices.Equal(got, want) {
 		t.Fatalf("cheapest = %v, want %v", got, want)
 	}
-	if v.Cheapest[0].Status != StatusTop {
-		t.Errorf("finisher status = %v, want top", v.Cheapest[0].Status)
+	if v.Cheapest[0].Status() != StatusTop {
+		t.Errorf("finisher status = %v, want top", v.Cheapest[0].Status())
 	}
 	if len(v.Redundant) != 1 || v.Redundant[0].ItemID != 70 {
 		t.Errorf("redundant = %+v, want the order on the owned finisher", v.Redundant)
