@@ -28,6 +28,12 @@ type fakeAPI struct {
 	listingErr error
 	chestCalls int
 	failChest  bool
+
+	matchCalls, guildCalls int
+	accountErr             error
+	account                gw2.AccountWvW
+	guilds                 map[string]string
+	relink                 time.Time
 }
 
 func (f *fakeAPI) ChestSets(context.Context) ([]string, error) {
@@ -101,6 +107,36 @@ func (f *fakeAPI) Listings(_ context.Context, ids []int) ([]gw2.Listing, error) 
 	return pick(f.listings, ids), nil
 }
 
+// WvWMatches has two tiers whose week ends 3 hours after the test clock starts.
+func (f *fakeAPI) WvWMatches(context.Context) ([]gw2.WvWMatch, error) {
+	f.matchCalls++
+	match := func(id string, green, blue, red int) gw2.WvWMatch {
+		return gw2.WvWMatch{
+			ID: id, EndTime: time.Unix(1_800_000_000, 0).Add(3 * time.Hour),
+			AllWorlds:     map[string][]int{"green": {1001, green}, "blue": {blue, 1002}, "red": {red}},
+			VictoryPoints: map[string]int{"green": 300, "blue": 200, "red": 100},
+			Scores:        map[string]int{"green": 1234567, "blue": 20, "red": 10},
+			Kills:         map[string]int{"green": 42111, "blue": 5},
+			Deaths:        map[string]int{"green": 26965, "blue": 10},
+		}
+	}
+	return []gw2.WvWMatch{match("1-2", 11004, 11005, 11006), match("1-1", 11001, 11002, 11003)}, nil
+}
+
+func (f *fakeAPI) AccountWvW(context.Context) (gw2.AccountWvW, error) { return f.account, f.accountErr }
+
+func (f *fakeAPI) WvWTimer(_ context.Context, name string) (time.Time, error) {
+	if name == "lockout" {
+		return f.relink.Add(-4 * 24 * time.Hour), nil
+	}
+	return f.relink, nil
+}
+
+func (f *fakeAPI) WvWGuilds(context.Context) (map[string]string, error) {
+	f.guildCalls++
+	return f.guilds, nil
+}
+
 // skins keys a catalogue's skins by their ids.
 func skins(list ...wardrobe.Skin) map[wardrobe.Key]wardrobe.Skin {
 	out := map[wardrobe.Key]wardrobe.Skin{}
@@ -150,7 +186,12 @@ func (c *clock) now() time.Time { return c.t }
 
 func newTestServer(t *testing.T, st *store.Store) (*Server, *fakeAPI, *clock) {
 	t.Helper()
-	api := &fakeAPI{ownedSkins: []int{3}, priced: map[int]int{}}
+	api := &fakeAPI{
+		ownedSkins: []int{3}, priced: map[int]int{},
+		account: gw2.AccountWvW{Team: 11004, Guild: "G1"},
+		guilds:  map[string]string{"G1": "11004", "G2": "11001"},
+		relink:  time.Unix(1_800_000_000, 0).Add(7*24*time.Hour + 3*time.Hour),
+	}
 	srv, err := New(st, api, api, slog.New(slog.DiscardHandler), Intervals{})
 	if err != nil {
 		t.Fatal(err)
@@ -684,8 +725,8 @@ func TestTicketsPage(t *testing.T) {
 		t.Fatalf("status = %d", code)
 	}
 	for _, want := range []string{
-		`<title>Miniature Claim Tickets · gw2tools</title>`,
-		`<a href="/tickets" class="active">Miniature Claim Tickets</a>`,
+		`<title>Mini Claim Tickets · gw2tools</title>`,
+		`<a href="/tickets" class="active">Mini Claim Tickets</a>`,
 		`<form method="get" action="/tickets">`,
 		`<option value="10" selected>10</option>`,
 		"Ticket minis unlocked: <strong>1</strong> / 3",
@@ -728,4 +769,100 @@ func TestTicketsPage(t *testing.T) {
 	if _, body := get(t, srv.Handler(), "/tickets"); !strings.Contains(body, "No claim ticket minis in the catalogue") {
 		t.Error("a catalogue without ticket minis should ask for a re-seed")
 	}
+}
+
+func TestWvWPage(t *testing.T) {
+	ctx := context.Background()
+	srv, api, clk := newTestServer(t, openStore(t, false)) // needs no catalogue
+	page := func(wants ...string) string {
+		t.Helper()
+		code, body := get(t, srv.Handler(), "/wvw")
+		if code != http.StatusOK || !strings.Contains(body, "</html>") {
+			t.Fatalf("status %d, or the page is cut short", code)
+		}
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("page missing %q", want)
+			}
+		}
+		return body
+	}
+	tick := func() {
+		t.Helper()
+		if err := srv.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page("No matchups yet.") // before the first refresh
+
+	tick()
+	body := page(
+		`<a href="/wvw" class="active">WvW Matchups</a>`,
+		"<strong>Yohlon Haven</strong>", // the account's team
+		"Tier 2, place 1",
+		"▲ Up to tier 1", "▼ Down to tier 2",
+		"1,234,567",
+		`title="42,111 kills, 26,965 deaths">1.56<`, ">0.50<",
+		`0 deaths"><span class="none">—</span>`,
+		"in 7 days 3h", "in 3h 0m",
+		"Not out yet", "lock in 3 days 3h",
+	)
+	if strings.Index(body, "Moogooloo") > strings.LastIndex(body, "Yohlon Haven") {
+		t.Error("tier 1 should come first")
+	}
+
+	// The new teams come out.
+	clk.t = clk.t.Add(time.Hour)
+	api.guilds = map[string]string{"G1": "11003", "G2": "11002"}
+	tick()
+	page("<strong>Domain of Torment</strong>", "Changing from Yohlon Haven")
+
+	// If the account can't be read, the matchups and the last known team stay.
+	clk.t = clk.t.Add(5 * time.Minute)
+	api.accountErr = errors.New("account down")
+	if err := srv.Tick(ctx); !errors.Is(err, api.accountErr) {
+		t.Errorf("tick error = %v", err)
+	}
+	page("Last matchups refresh failed", "account down", "<strong>Yohlon Haven</strong>", "just now")
+}
+
+func TestWvWPageInTheLastWeek(t *testing.T) {
+	srv, api, clk := newTestServer(t, openStore(t, false))
+	api.relink = clk.t.Add(3*time.Hour + 2*time.Minute)
+	api.account.Guild = ""
+	if err := srv.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, body := get(t, srv.Handler(), "/wvw")
+	if !strings.Contains(body, "Teams relink at this reset") || strings.Contains(body, "Up to tier") {
+		t.Error("nobody moves up or down at a relink")
+	}
+	if !strings.Contains(body, "No WvW guild found") {
+		t.Error("page should say the guild is missing")
+	}
+}
+
+func TestWvWSchedule(t *testing.T) {
+	ctx := context.Background()
+	srv, api, clk := newTestServer(t, openStore(t, false))
+	api.relink = clk.t.Add(90 * time.Minute)
+	counts := func(minutes, matches, guilds int) {
+		t.Helper()
+		for range minutes {
+			clk.t = clk.t.Add(time.Minute)
+			if err := srv.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if api.matchCalls != matches || api.guildCalls != guilds {
+			t.Errorf("matches fetched %d times and guilds %d, want %d and %d", api.matchCalls, api.guildCalls, matches, guilds)
+		}
+	}
+	counts(1, 1, 1)
+	counts(4, 1, 1)
+	counts(1, 2, 1)
+	counts(55, 13, 2)
+	counts(28, 18, 2) // 89 minutes in
+	counts(1, 18, 3)  // the relink is checked at once
+	counts(10, 20, 3) // and only once, though the API still has the old date
 }

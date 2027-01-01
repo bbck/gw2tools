@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bbck/gw2tools/internal/wardrobe"
+	"github.com/bbck/gw2tools/internal/wvw"
 
 	_ "modernc.org/sqlite"
 )
@@ -26,7 +27,10 @@ const (
 	metaSeededAt   = "seeded_at"
 	metaOrdersAt   = "orders_refreshed_at"
 	metaPricesAt   = "prices_refreshed_at"
-	metaChestSets  = "chest_sets" // JSON list of set names
+	metaChestSets  = "chest_sets"   // JSON list of set names
+	metaWvWWeek    = "wvw_week"     // JSON wvw.Week
+	metaWvWSeason  = "wvw_season"   // JSON wvw.Season
+	metaWvWBase    = "wvw_baseline" // JSON wvw.Baseline
 	upsertMetaSQL  = "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
 	upsertPriceSQL = `INSERT INTO prices
 		(item_id, buy_price, buy_quantity, sell_price, sell_quantity, top_buy_quantity, updated_at)
@@ -414,6 +418,39 @@ func (s *Store) SaveChestSets(ctx context.Context, names []string) error {
 	return setMeta(ctx, s.db, metaChestSets, string(b))
 }
 
+// SaveWvWWeek records the current WvW matchups.
+func (s *Store) SaveWvWWeek(ctx context.Context, w wvw.Week) error {
+	return setMetaJSON(ctx, s.db, metaWvWWeek, w)
+}
+
+// WvWWeek is the stored WvW matchups, empty if there are none yet.
+func (s *Store) WvWWeek(ctx context.Context) (w wvw.Week, err error) {
+	err = metaJSON(ctx, s.db, metaWvWWeek, &w)
+	return w, err
+}
+
+// SaveWvWSeason records the WvW season and the guild list it was worked out from.
+func (s *Store) SaveWvWSeason(ctx context.Context, season wvw.Season, base wvw.Baseline) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := setMetaJSON(ctx, tx, metaWvWBase, base); err != nil {
+			return err
+		}
+		return setMetaJSON(ctx, tx, metaWvWSeason, season)
+	})
+}
+
+// WvWSeason is the stored WvW season, empty if there is none yet.
+func (s *Store) WvWSeason(ctx context.Context) (season wvw.Season, err error) {
+	err = metaJSON(ctx, s.db, metaWvWSeason, &season)
+	return season, err
+}
+
+// WvWBaseline is the stored WvW guild list, empty if there is none yet.
+func (s *Store) WvWBaseline(ctx context.Context) (base wvw.Baseline, err error) {
+	err = metaJSON(ctx, s.db, metaWvWBase, &base)
+	return base, err
+}
+
 // Job is one of the server's refreshes. Each has meta keys for when it was last
 // attempted and for its last error.
 type Job string
@@ -422,6 +459,8 @@ const (
 	JobOrders Job = "orders"
 	JobPrices Job = "prices"
 	JobChest  Job = "chest" // the Black Lion Chest check
+	JobWvW    Job = "wvw"   // the matchups and the account's team
+	JobSeason Job = "wvw_season"
 )
 
 // SetAttempt records when a run of job started. For scheduled jobs it is the
@@ -454,11 +493,13 @@ type Errors struct {
 	Orders string
 	Prices string
 	Chest  string
+	WvW    string
+	Season string
 }
 
 func (s *Store) Errors(ctx context.Context) (Errors, error) {
 	var e Errors
-	for job, dst := range map[Job]*string{JobOrders: &e.Orders, JobPrices: &e.Prices, JobChest: &e.Chest} {
+	for job, dst := range map[Job]*string{JobOrders: &e.Orders, JobPrices: &e.Prices, JobChest: &e.Chest, JobWvW: &e.WvW, JobSeason: &e.Season} {
 		var err error
 		if *dst, err = metaValue(ctx, s.db, string(job)+"_error"); err != nil {
 			return e, err
@@ -526,6 +567,26 @@ type dbtx interface {
 func setMeta(ctx context.Context, ex dbtx, key, value string) error {
 	_, err := ex.ExecContext(ctx, upsertMetaSQL, key, value)
 	return err
+}
+
+func setMetaJSON(ctx context.Context, ex dbtx, key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return setMeta(ctx, ex, key, string(b))
+}
+
+// metaJSON decodes the value stored for key into out, left alone if there is none.
+func metaJSON(ctx context.Context, q dbtx, key string, out any) error {
+	v, err := metaValue(ctx, q, key)
+	if err != nil || v == "" {
+		return err
+	}
+	if err := json.Unmarshal([]byte(v), out); err != nil {
+		return fmt.Errorf("meta %s: %w", key, err)
+	}
+	return nil
 }
 
 func setMetaTime(ctx context.Context, ex dbtx, key string, t time.Time) error {

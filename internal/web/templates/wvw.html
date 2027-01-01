@@ -1,0 +1,70 @@
+{{template "head" .}}
+<section class="toolbar">
+  <h1>WvW Matchups <span class="type">North America</span></h1>
+  <div class="meta">
+    <span>Updated <time datetime="{{datetime .WvWAt}}">{{ago .WvWAt .Now}}</time></span>
+  </div>
+</section>
+
+{{with .Errors.WvW}}<p class="banner error">Last matchups refresh failed: {{.}}</p>{{end}}
+{{with .Errors.Season}}<p class="banner error">Last relink check failed: {{.}}</p>{{end}}
+
+{{$now := .Now}}{{with .View}}
+<dl class="facts">
+  <div>
+    <dt>Current link</dt>
+    <dd>{{if .Team}}<strong>{{.Team}}</strong>{{else}}Unknown{{end}}</dd>
+    {{with .Mine}}<dd class="type">{{template "side" .Color}} Tier {{$.View.MineTier}}, place {{.Place}}{{if not $.View.LastWeek}}, {{template "move" .}}{{end}}</dd>
+    {{else}}{{if and .Team .Tiers}}<dd class="type">Not in a North American matchup</dd>{{end}}{{end}}
+  </div>
+  <div>
+    <dt>Next link</dt>
+    {{if eq .Upcoming "change"}}<dd><strong>{{.GuildTeam}}</strong></dd><dd class="type">Changing from {{.Team}}</dd>
+    {{else if eq .Upcoming "same"}}<dd><strong>{{.GuildTeam}}</strong></dd><dd class="type">No change</dd>
+    {{else if eq .Upcoming "pending"}}<dd>Not out yet</dd><dd class="type">New links usually show up a few days before the relink{{if not .Lockout.IsZero}}, after guild choices lock {{days .Lockout $now}}{{end}}</dd>
+    {{else if eq .Upcoming "unlisted"}}<dd>Not assigned</dd><dd class="type">The new links are out, but your WvW guild isn't in them</dd>
+    {{else if eq .Upcoming "unclear"}}<dd>Unclear</dd><dd class="type">{{if .GuildTeam}}Your WvW guild is listed on {{.GuildTeam}}{{else}}Your WvW guild isn't listed{{end}}, but gw2tools first read the list after guild choices locked, so it may be the old or the new one</dd>
+    {{else if eq .Upcoming "no-guild"}}<dd>Unknown</dd><dd class="type">No WvW guild found: choose one in game, and check the API key has the <code>wvw</code> permission</dd>
+    {{else}}<dd>Not checked yet</dd><dd class="type">Checked every hour</dd>{{end}}
+  </div>
+  <div>
+    <dt>Next relink</dt>
+    {{if .Relink.IsZero}}<dd>Unknown</dd>{{else}}<dd><strong>{{days .Relink $now}}</strong></dd><dd class="type">{{template "when" .Relink}}</dd>{{end}}
+  </div>
+  <div>
+    <dt>Next reset</dt>
+    {{if .Reset.IsZero}}<dd>Unknown</dd>{{else if .Ended}}<dd>Waiting for the new matchups</dd>{{else}}<dd><strong>{{days .Reset $now}}</strong></dd><dd class="type">{{template "when" .Reset}}</dd>{{end}}
+  </div>
+</dl>
+
+{{if .Tiers}}
+{{if .LastWeek}}<p class="banner">Teams relink at this reset, so nobody moves up or down from these results.</p>{{end}}
+<table class="wvw">
+  <thead><tr><th class="num">#</th><th>Team</th><th>Side</th><th class="num">Victory points</th><th class="num">War score</th><th class="num" title="Kills per death this week">K:D</th><th>{{if .Ended}}Result{{else}}Projected{{end}}</th></tr></thead>
+  {{range .Tiers}}
+  <tbody>
+  <tr class="tier"><th colspan="7" scope="rowgroup">Tier {{.Tier}}</th></tr>
+  {{range .Rows}}
+  <tr class="side-{{.Color}}{{if .Mine}} mine{{end}}">
+    <td class="num">{{.Rank}}</td>
+    <td>{{.Name}}{{if .Mine}} <span class="badge you">You</span>{{end}}</td>
+    <td>{{template "side" .Color}}</td>
+    <td class="num">{{num .Points}}{{if .Tied}} <span class="type">tied</span>{{end}}</td>
+    <td class="num">{{num .Score}}</td>
+    <td class="num" title="{{num .Kills}} kills, {{num .Deaths}} deaths">{{with .KD}}{{.}}{{else}}<span class="none">—</span>{{end}}</td>
+    <td>{{if $.View.LastWeek}}<span class="none">Relink</span>{{else}}{{template "move" .}}{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+  {{end}}
+</table>
+{{else}}<p class="empty">No matchups yet.</p>{{end}}
+{{end}}
+{{template "foot" .}}
+
+{{define "side"}}<span class="side {{.}}">{{.}}</span>{{end}}
+
+{{define "move"}}<span class="move {{.Move}}">{{if eq .Move "up"}}▲ Up to tier {{.NextTier}}{{else if eq .Move "down"}}▼ Down to tier {{.NextTier}}{{else}}Stays in tier {{.NextTier}}{{end}}</span>{{end}}
+
+{{/* A moment, in UTC; app.js shows it in the viewer's time zone. */}}
+{{define "when"}}<time class="local" datetime="{{datetime .}}">{{utc .}}</time>{{end}}

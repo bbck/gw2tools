@@ -28,3 +28,10 @@ document.addEventListener("toggle", (e) => {
   d.open ? openIDs.add(d.id) : openIDs.delete(d.id);
   sessionStorage.setItem(openKey, JSON.stringify([...openIDs]));
 }, true);
+
+// Show moments in the viewer's time zone instead of UTC.
+for (const t of document.querySelectorAll("time.local")) {
+  t.textContent = new Date(t.dateTime).toLocaleString(undefined, {
+    weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit",
+  });
+}

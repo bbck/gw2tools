@@ -334,3 +334,39 @@ func TestAchievementsAndSkins(t *testing.T) {
 		t.Fatalf("skins = %+v", skins)
 	}
 }
+
+func TestWvW(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization") != ""
+		if want := r.URL.Path == "/v2/account/wvw"; auth != want {
+			t.Errorf("%s: key sent = %v, want %v", r.URL.Path, auth, want)
+		}
+		switch r.URL.Path {
+		case "/v2/wvw/matches":
+			w.WriteHeader(http.StatusPartialContent) // tiers that don't exist were asked for
+			w.Write([]byte(`[{"id":"1-1","end_time":"2027-01-02T01:58:00Z","all_worlds":{"red":[11002,1017,1002]},"victory_points":{"red":1833},"scores":{"red":587704},"kills":{"red":42111},"deaths":{"red":26965}}]`))
+		case "/v2/account/wvw":
+			w.Write([]byte(`{"team":11002}`)) // a key without the wvw permission
+		case "/v2/wvw/timers/lockout":
+			w.Write([]byte(`{"na":"2027-01-05T07:59:00Z","eu":"2027-01-06T07:59:00Z"}`))
+		case "/v2/wvw/guilds/na":
+			w.Write([]byte(`{"001D8557-12B6-4F6C-93FB-452529808948":"11009"}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	ctx := context.Background()
+	m, err := c.WvWMatches(ctx)
+	if err != nil || len(m) != 1 || m[0].ID != "1-1" || m[0].AllWorlds["red"][0] != 11002 || m[0].VictoryPoints["red"] != 1833 || m[0].Scores["red"] != 587704 || m[0].Kills["red"] != 42111 || m[0].Deaths["red"] != 26965 || m[0].EndTime.Hour() != 1 {
+		t.Errorf("matches = %+v, %v", m, err)
+	}
+	if a, err := c.AccountWvW(ctx); err != nil || a != (AccountWvW{Team: 11002}) {
+		t.Errorf("account = %+v, %v", a, err)
+	}
+	if at, err := c.WvWTimer(ctx, "lockout"); err != nil || at.Day() != 5 {
+		t.Errorf("lockout = %v, %v", at, err)
+	}
+	if g, err := c.WvWGuilds(ctx); err != nil || g["001D8557-12B6-4F6C-93FB-452529808948"] != "11009" {
+		t.Errorf("guilds = %v, %v", g, err)
+	}
+}

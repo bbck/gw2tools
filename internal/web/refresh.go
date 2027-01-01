@@ -9,6 +9,7 @@ import (
 	"github.com/bbck/gw2tools/internal/gw2"
 	"github.com/bbck/gw2tools/internal/store"
 	"github.com/bbck/gw2tools/internal/wardrobe"
+	"github.com/bbck/gw2tools/internal/wvw"
 )
 
 // RunScheduler runs Tick now and then every orders interval until ctx is done.
@@ -30,7 +31,8 @@ func (s *Server) RunScheduler(ctx context.Context) {
 // Tick refreshes orders, then prices if the last prices refresh attempt, successful
 // or not, is at least the prices interval old, then the Black Lion Chest sets if they
 // were last attempted before the latest midnight UTC. Attempts are stored, so restarts
-// do not cause extra refreshes.
+// do not cause extra refreshes. The WvW refreshes don't need the catalogue, so they run
+// without one.
 func (s *Server) Tick(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -41,9 +43,9 @@ func (s *Server) Tick(ctx context.Context) error {
 	}
 	if !seeded {
 		s.log.Warn("skipping refresh: catalogue not seeded, run `mise run seed`")
-		return nil
+		return s.refreshWvW(ctx)
 	}
-	return errors.Join(s.refreshOrders(ctx, cat), s.maybeRefreshPrices(ctx, cat), s.maybeRefreshChest(ctx))
+	return errors.Join(s.refreshOrders(ctx, cat), s.maybeRefreshPrices(ctx, cat), s.maybeRefreshChest(ctx), s.refreshWvW(ctx))
 }
 
 // run runs one refresh job. A scheduled job's attempt is recorded before it starts,
@@ -133,6 +135,69 @@ func (s *Server) maybeRefreshChest(ctx context.Context) error {
 			return err
 		}
 		s.log.Info("checked black lion chest", "sets", sets)
+		return nil
+	})
+}
+
+// refreshWvW refreshes the matchups, then the season, which looks up the guild the
+// matchups refresh stored.
+func (s *Server) refreshWvW(ctx context.Context) error {
+	return errors.Join(s.maybeRefreshWeek(ctx), s.maybeRefreshSeason(ctx))
+}
+
+func (s *Server) maybeRefreshWeek(ctx context.Context) error {
+	tried, err := s.store.AttemptedAt(ctx, store.JobWvW)
+	if err != nil || s.now().Sub(tried) < wvwInterval {
+		return err
+	}
+	return s.run(ctx, store.JobWvW, true, func(start time.Time) error {
+		prev, err := s.store.WvWWeek(ctx)
+		if err != nil {
+			return err
+		}
+		week, accountErr, err := wvw.RefreshWeek(ctx, s.api, prev, start)
+		if err == nil {
+			err = s.store.SaveWvWWeek(ctx, week)
+		}
+		if err != nil {
+			return err
+		}
+		s.log.Info("refreshed wvw matchups", "tiers", len(week.Matches), "team", week.Team)
+		return accountErr // the matchups are saved; the page shows the error
+	})
+}
+
+// maybeRefreshSeason runs hourly, and once as soon as a relink has happened.
+func (s *Server) maybeRefreshSeason(ctx context.Context) error {
+	tried, err := s.store.AttemptedAt(ctx, store.JobSeason)
+	if err != nil {
+		return err
+	}
+	old, err := s.store.WvWSeason(ctx)
+	if err != nil {
+		return err
+	}
+	relinked := tried.Before(old.Relink) && !s.now().Before(old.Relink)
+	if s.now().Sub(tried) < seasonInterval && !relinked {
+		return nil
+	}
+	return s.run(ctx, store.JobSeason, true, func(start time.Time) error {
+		week, err := s.store.WvWWeek(ctx)
+		if err != nil {
+			return err
+		}
+		base, err := s.store.WvWBaseline(ctx)
+		if err != nil {
+			return err
+		}
+		season, base, err := wvw.RefreshSeason(ctx, s.api, week.Guild, base, start)
+		if err == nil {
+			err = s.store.SaveWvWSeason(ctx, season, base)
+		}
+		if err != nil {
+			return err
+		}
+		s.log.Info("refreshed wvw season", "relink", season.Relink, "listing", season.Listing, "guild_team", season.GuildTeam)
 		return nil
 	})
 }

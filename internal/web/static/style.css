@@ -14,6 +14,9 @@
   --gold: #e8c25a;
   --silver: #c3c8cf;
   --copper: #c7804a;
+  --wvw-green: #4caf72;
+  --wvw-blue: #5b9df0;
+  --wvw-red: #e0574f;
 }
 
 * { box-sizing: border-box; }
@@ -133,3 +136,23 @@ details.set > table { border: 0; border-bottom: 1px solid var(--border); backgro
 details.set > table th:first-child, details.set > table td:first-child { padding-left: 1.7rem; }
 .warn { color: var(--tied); cursor: help; }
 img.chest { width: 1.35em; height: 1.35em; vertical-align: -0.3em; margin-left: 0.3rem; cursor: help; }
+
+/* WvW matchups. */
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.8rem; margin: 1rem 0; }
+.facts > div { padding: 0.6rem 0.9rem; background: var(--panel); border: 1px solid var(--border); border-radius: 4px; }
+.facts dt { color: var(--muted); font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+.facts dd { margin: 0.15rem 0 0; }
+.facts dd strong { font-size: 1.15rem; }
+.side::before { content: ""; display: inline-block; width: 0.7em; height: 0.7em; margin-right: 0.35em; border-radius: 2px; background: currentColor; }
+.side { text-transform: capitalize; white-space: nowrap; }
+.side.green { color: var(--wvw-green); }
+.side.blue { color: var(--wvw-blue); }
+.side.red { color: var(--wvw-red); }
+table.wvw tr.tier th { padding-top: 0.8rem; color: var(--text); font-size: 0.95rem; text-transform: none; }
+table.wvw tr.side-green td:first-child { box-shadow: inset 3px 0 var(--wvw-green); }
+table.wvw tr.side-blue td:first-child { box-shadow: inset 3px 0 var(--wvw-blue); }
+table.wvw tr.side-red td:first-child { box-shadow: inset 3px 0 var(--wvw-red); }
+table.wvw tr.mine { background: var(--hover); font-weight: 600; }
+.badge.you { color: var(--accent); }
+.move { white-space: nowrap; }
+.move.stay { color: var(--muted); }

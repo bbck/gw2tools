@@ -17,6 +17,7 @@ import (
 
 	"github.com/bbck/gw2tools/internal/store"
 	"github.com/bbck/gw2tools/internal/wardrobe"
+	"github.com/bbck/gw2tools/internal/wvw"
 )
 
 //go:embed templates/*.html
@@ -32,7 +33,18 @@ const (
 	// MinOrdersInterval and MinPricesInterval cap how often the server calls the API.
 	MinOrdersInterval = time.Minute
 	MinPricesInterval = time.Hour
+
+	// wvwInterval is how often the WvW matchups are fetched, seasonInterval the
+	// relink timers and guild list, which the API caches for an hour.
+	wvwInterval    = 5 * time.Minute
+	seasonInterval = time.Hour
 )
+
+// API is the GW2 API calls the refreshes make.
+type API interface {
+	wardrobe.API
+	wvw.API
+}
 
 // ChestSource names the weapon sets in the current Black Lion Chest.
 type ChestSource interface {
@@ -51,7 +63,7 @@ func (i Intervals) clamp() Intervals {
 
 type Server struct {
 	store     *store.Store
-	api       wardrobe.API
+	api       API
 	chest     ChestSource
 	log       *slog.Logger
 	tmpl      *template.Template
@@ -66,7 +78,7 @@ type Server struct {
 	catalogSeed time.Time
 }
 
-func New(st *store.Store, api wardrobe.API, chest ChestSource, log *slog.Logger, iv Intervals) (*Server, error) {
+func New(st *store.Store, api API, chest ChestSource, log *slog.Logger, iv Intervals) (*Server, error) {
 	tmpl, err := template.New("").Funcs(funcs).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -93,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /tickets", s.view("tickets.html", func(c wardrobe.Catalog, snap wardrobe.Snapshot, n int) any {
 		return wardrobe.BuildTickets(c, snap, n)
 	}))
+	mux.HandleFunc("GET /wvw", s.wvw)
 	return mux
 }
 
@@ -119,8 +132,9 @@ func (s *Server) loadCatalog(ctx context.Context) (wardrobe.Catalog, bool, error
 // navLinks are the pages, in nav order. Each page's title is its label.
 var navLinks = []struct{ Path, Label string }{
 	{"/wardrobe", "Wardrobe Unlocks"},
+	{"/wvw", "WvW Matchups"},
 	{"/black-lion", "Black Lion Sets"},
-	{"/tickets", "Miniature Claim Tickets"},
+	{"/tickets", "Mini Claim Tickets"},
 }
 
 // pageState is what every page's layout, toolbar and banners show.
@@ -194,6 +208,29 @@ func (s *Server) view(name string, build func(cat wardrobe.Catalog, snap wardrob
 	}
 }
 
+// wvw serves the matchups page.
+func (s *Server) wvw(w http.ResponseWriter, r *http.Request) {
+	_, _, ps, err := s.load(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	week, err := s.store.WvWWeek(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	season, err := s.store.WvWSeason(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, "wvw.html", struct {
+		page
+		WvWAt time.Time
+	}{page{pageState: ps, View: wvw.BuildView(week, season, ps.Now)}, week.At})
+}
+
 // limitParam is the page's "Show" choice, from ?n=.
 func limitParam(r *http.Request) int {
 	if n, err := strconv.Atoi(r.URL.Query().Get("n")); err == nil && n > 0 {
@@ -224,6 +261,9 @@ var funcs = template.FuncMap{
 	"coins":    coins,
 	"ago":      ago,
 	"until":    until,
+	"days":     days,
+	"utc":      func(t time.Time) string { return t.UTC().Format("Mon 2 Jan 15:04 UTC") },
+	"num":      num,
 	"datetime": func(t time.Time) string { return t.Format(time.RFC3339) },
 }
 
@@ -274,4 +314,26 @@ func until(t, now time.Time) string {
 	default:
 		return fmt.Sprintf("in %dh %dm", int(d.Hours()), int(d.Minutes())%60)
 	}
+}
+
+// days is until for times that may be days away.
+func days(t, now time.Time) string {
+	d := t.Sub(now)
+	if d < 24*time.Hour {
+		return until(t, now)
+	}
+	n, unit := int(d.Hours())/24, "days"
+	if n == 1 {
+		unit = "day"
+	}
+	return fmt.Sprintf("in %d %s %dh", n, unit, int(d.Hours())%24)
+}
+
+// num renders a count with thousands separators.
+func num(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }

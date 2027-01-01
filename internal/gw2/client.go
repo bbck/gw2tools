@@ -252,6 +252,49 @@ func (c *Client) Items(ctx context.Context, ids []int) ([]Item, error) {
 	return getBatched[Item](ctx, c, "/v2/items", ids)
 }
 
+// WvWMatch is a World vs. World matchup. The maps are keyed by side: red, blue, green.
+type WvWMatch struct {
+	ID            string           `json:"id"` // region-tier; region 1 is North America
+	EndTime       time.Time        `json:"end_time"`
+	AllWorlds     map[string][]int `json:"all_worlds"`
+	VictoryPoints map[string]int   `json:"victory_points"`
+	Scores        map[string]int   `json:"scores"`
+	Kills         map[string]int   `json:"kills"`
+	Deaths        map[string]int   `json:"deaths"`
+}
+
+// WvWMatches returns the North American matchups, in one request. There are 4 tiers;
+// asking for more is harmless, as the API leaves out ids it does not know.
+func (c *Client) WvWMatches(ctx context.Context) ([]WvWMatch, error) {
+	return getOne[[]WvWMatch](ctx, c, "/v2/wvw/matches", url.Values{"ids": {"1-1,1-2,1-3,1-4,1-5,1-6,1-7,1-8,1-9"}}, false)
+}
+
+// AccountWvW is the account's WvW team and the guild it chose for WvW. Guild is empty
+// if there is none or the key lacks the "wvw" permission.
+type AccountWvW struct {
+	Team  int    `json:"team"`
+	Guild string `json:"guild"`
+}
+
+// AccountWvW returns the account's WvW team and guild.
+func (c *Client) AccountWvW(ctx context.Context) (AccountWvW, error) {
+	return getOne[AccountWvW](ctx, c, "/v2/account/wvw", nil, true)
+}
+
+// WvWTimer returns when a North American WvW timer next runs out: "lockout" (guild
+// choices lock) or "teamAssignment" (teams are relinked).
+func (c *Client) WvWTimer(ctx context.Context, name string) (time.Time, error) {
+	t, err := getOne[struct {
+		NA time.Time `json:"na"`
+	}](ctx, c, "/v2/wvw/timers/"+name, nil, false)
+	return t.NA, err
+}
+
+// WvWGuilds returns the team id of every North American WvW guild, by guild id.
+func (c *Client) WvWGuilds(ctx context.Context) (map[string]string, error) {
+	return getOne[map[string]string](ctx, c, "/v2/wvw/guilds/na", nil, false)
+}
+
 // getOne fetches a single response of type T.
 func getOne[T any](ctx context.Context, c *Client, path string, q url.Values, auth bool) (T, error) {
 	var out T

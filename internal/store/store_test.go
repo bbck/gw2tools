@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bbck/gw2tools/internal/wardrobe"
+	"github.com/bbck/gw2tools/internal/wvw"
 )
 
 func openTest(t *testing.T) *Store {
@@ -347,5 +348,32 @@ func TestMigrateUnlockKinds(t *testing.T) {
 	}
 	if _, err := s.db.Exec("INSERT INTO weapon_set_skins (set_id, kind, skin_id) VALUES (500, 'mini', 2)"); err == nil {
 		t.Error("weapon_set_skins accepted a mini")
+	}
+}
+
+func TestWvWRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if w, err := s.WvWWeek(ctx); err != nil || w.Matches != nil {
+		t.Fatalf("week before any refresh = %+v, %v", w, err)
+	}
+	at := time.Unix(1_800_000_000, 0).UTC()
+	week := wvw.Week{At: at, Team: 11001, Guild: "G", Matches: []wvw.Match{{Tier: 1, End: at, Sides: []wvw.Side{{Color: wvw.Red, Team: 11001, Points: 3, Score: 4}}}}}
+	season := wvw.Season{Lockout: at, Relink: at, Listing: wvw.ListingNext, Guild: "G", GuildTeam: 11002}
+	base := wvw.Baseline{Relink: at, Late: true, Guilds: map[string]string{"G": "11001"}}
+	if err := s.SaveWvWWeek(ctx, week); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWvWSeason(ctx, season, base); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.WvWWeek(ctx); err != nil || !reflect.DeepEqual(got, week) {
+		t.Errorf("week = %+v, %v", got, err)
+	}
+	if got, err := s.WvWSeason(ctx); err != nil || got != season {
+		t.Errorf("season = %+v, %v", got, err)
+	}
+	if got, err := s.WvWBaseline(ctx); err != nil || !reflect.DeepEqual(got, base) {
+		t.Errorf("baseline = %+v, %v", got, err)
 	}
 }
