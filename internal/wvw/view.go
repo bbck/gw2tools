@@ -67,7 +67,6 @@ type View struct {
 	Ended    bool      // the week is over and the API has no new matchups yet
 
 	Relink    time.Time // zero if not known
-	Lockout   time.Time // zero if passed or not known
 	LastWeek  bool      // the next reset is the relink
 	Upcoming  Upcoming
 	GuildTeam string // the team the account's guild is listed on, if any
@@ -87,9 +86,6 @@ func BuildView(w Week, s Season, now time.Time) View {
 	v.LastWeek = !v.Reset.IsZero() && s.Relink.Sub(v.Reset).Abs() < 24*time.Hour
 	if s.Relink.After(now) {
 		v.Relink = s.Relink
-		if s.Lockout.After(now) && s.Lockout.Before(s.Relink) {
-			v.Lockout = s.Lockout
-		}
 	}
 	v.Upcoming = upcoming(w, s, now)
 	if s.Guild == w.Guild && s.GuildTeam != 0 {

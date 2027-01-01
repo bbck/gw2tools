@@ -1,10 +1,9 @@
-// Package wvw tracks the North American World vs. World matchups: the weekly tiers,
+// Package wvw tracks one region's World vs. World matchups: the weekly tiers,
 // where each team is heading, and the account's team now and after the next relink.
 package wvw
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,10 +14,10 @@ import (
 
 // API is the part of the GW2 API the refreshes use.
 type API interface {
-	WvWMatches(ctx context.Context) ([]gw2.WvWMatch, error)
+	WvWMatches(ctx context.Context, region gw2.Region) ([]gw2.WvWMatch, error)
 	AccountWvW(ctx context.Context) (gw2.AccountWvW, error)
-	WvWTimer(ctx context.Context, name string) (time.Time, error)
-	WvWGuilds(ctx context.Context) (map[string]string, error)
+	WvWTimer(ctx context.Context, region gw2.Region, name string) (time.Time, error)
+	WvWGuilds(ctx context.Context, region gw2.Region) (map[string]string, error)
 }
 
 // Color is a team's side in its matchup.
@@ -33,7 +32,8 @@ const (
 // colors are the sides in the order they are shown.
 var colors = []Color{Green, Blue, Red}
 
-// teamNames are the North American teams. The API has no endpoint for them.
+// teamNames are the teams: NA ids start at 11001, EU ids at 12001. The API has no
+// endpoint for them.
 var teamNames = map[int]string{
 	11001: "Moogooloo",
 	11002: "Rall's Rest",
@@ -47,6 +47,28 @@ var teamNames = map[int]string{
 	11010: "Cathedral of Blood",
 	11011: "Lutgardis Conservatory",
 	11012: "Mosswood",
+
+	12001: "Skrittsburgh",
+	12002: "Fortune's Vale",
+	12003: "Silent Woods",
+	12004: "Ettin's Back",
+	12005: "Domain of Anguish",
+	12006: "Palawadan",
+	12007: "Bloodstone Gulch",
+	12008: "Frost Citadel",
+	12009: "Dragrimmar",
+	12010: "Grenth's Door",
+	12011: "Mirror of Lyssa",
+	12012: "Melandru's Dome",
+	12013: "Kormir's Library",
+	12014: "Great House Aviary",
+	12015: "Bava Nisos",
+	12016: "Temple of Febe",
+	12017: "Gyala Hatchery",
+	12018: "Grekvelnn Burrows",
+	12019: "Stormguard",
+	12020: "Sifhalla",
+	12021: "Hrothgar's Pass",
 }
 
 // TeamName is the name of a team, or its id if it isn't a known one.
@@ -82,11 +104,11 @@ type Week struct {
 	Guild   string  // the account's chosen WvW guild, "" if none or not readable
 }
 
-// RefreshWeek fetches the matchups and the account's team. If only the account
+// RefreshWeek fetches the region's matchups and the account's team. If only the account
 // request fails, the week is still good, with prev's team and guild, and accountErr
 // says what went wrong.
-func RefreshWeek(ctx context.Context, api API, prev Week, now time.Time) (w Week, accountErr, err error) {
-	raw, err := api.WvWMatches(ctx)
+func RefreshWeek(ctx context.Context, api API, region gw2.Region, prev Week, now time.Time) (w Week, accountErr, err error) {
+	raw, err := api.WvWMatches(ctx, region)
 	if err != nil {
 		return w, nil, err
 	}
@@ -99,7 +121,7 @@ func RefreshWeek(ctx context.Context, api API, prev Week, now time.Time) (w Week
 		w.Matches = append(w.Matches, match)
 	}
 	if len(w.Matches) == 0 {
-		return w, nil, errors.New("the API lists no North American WvW matches")
+		return w, nil, fmt.Errorf("the API lists no %s WvW matches", region.Adjective())
 	}
 	slices.SortFunc(w.Matches, func(a, b Match) int { return a.Tier - b.Tier })
 	acct, err := api.AccountWvW(ctx)
@@ -160,23 +182,23 @@ type Baseline struct {
 	Guilds map[string]string
 }
 
-// RefreshSeason fetches the relink timers and the guild-to-team list. The returned
+// RefreshSeason fetches the region's relink timers and the guild-to-team list. The returned
 // baseline is base, or a new one if a new season has started.
-func RefreshSeason(ctx context.Context, api API, guild string, base Baseline, now time.Time) (Season, Baseline, error) {
+func RefreshSeason(ctx context.Context, api API, region gw2.Region, guild string, base Baseline, now time.Time) (Season, Baseline, error) {
 	s := Season{Guild: guild}
 	var err error
-	if s.Lockout, err = api.WvWTimer(ctx, "lockout"); err != nil {
+	if s.Lockout, err = api.WvWTimer(ctx, region, "lockout"); err != nil {
 		return s, base, err
 	}
-	if s.Relink, err = api.WvWTimer(ctx, "teamAssignment"); err != nil {
+	if s.Relink, err = api.WvWTimer(ctx, region, "teamAssignment"); err != nil {
 		return s, base, err
 	}
-	guilds, err := api.WvWGuilds(ctx)
+	guilds, err := api.WvWGuilds(ctx, region)
 	if err != nil {
 		return s, base, err
 	}
 	if len(guilds) == 0 {
-		return s, base, errors.New("the API lists no WvW guilds")
+		return s, base, fmt.Errorf("the API lists no %s WvW guilds", region.Adjective())
 	}
 	if !base.Relink.Equal(s.Relink) {
 		// A lockout after the relink is the next season's: this one's has passed.

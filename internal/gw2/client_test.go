@@ -343,6 +343,10 @@ func TestWvW(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/v2/wvw/matches":
+			if r.URL.Query().Get("ids") == "2-1,2-2,2-3,2-4,2-5,2-6,2-7,2-8,2-9" {
+				w.Write([]byte(`[{"id":"2-1"}]`))
+				return
+			}
 			w.WriteHeader(http.StatusPartialContent) // tiers that don't exist were asked for
 			w.Write([]byte(`[{"id":"1-1","end_time":"2027-01-02T01:58:00Z","all_worlds":{"red":[11002,1017,1002]},"victory_points":{"red":1833},"scores":{"red":587704},"kills":{"red":42111},"deaths":{"red":26965}}]`))
 		case "/v2/account/wvw":
@@ -351,22 +355,47 @@ func TestWvW(t *testing.T) {
 			w.Write([]byte(`{"na":"2027-01-05T07:59:00Z","eu":"2027-01-06T07:59:00Z"}`))
 		case "/v2/wvw/guilds/na":
 			w.Write([]byte(`{"001D8557-12B6-4F6C-93FB-452529808948":"11009"}`))
+		case "/v2/wvw/guilds/eu":
+			w.Write([]byte(`{"G":"12001"}`))
+		case "/v2/wvw/timers/teamAssignment":
+			w.Write([]byte(`{"na":"2027-01-09T02:00:00Z"}`))
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 		}
 	})
 	ctx := context.Background()
-	m, err := c.WvWMatches(ctx)
+	m, err := c.WvWMatches(ctx, NA)
 	if err != nil || len(m) != 1 || m[0].ID != "1-1" || m[0].AllWorlds["red"][0] != 11002 || m[0].VictoryPoints["red"] != 1833 || m[0].Scores["red"] != 587704 || m[0].Kills["red"] != 42111 || m[0].Deaths["red"] != 26965 || m[0].EndTime.Hour() != 1 {
 		t.Errorf("matches = %+v, %v", m, err)
 	}
 	if a, err := c.AccountWvW(ctx); err != nil || a != (AccountWvW{Team: 11002}) {
 		t.Errorf("account = %+v, %v", a, err)
 	}
-	if at, err := c.WvWTimer(ctx, "lockout"); err != nil || at.Day() != 5 {
+	if at, err := c.WvWTimer(ctx, NA, "lockout"); err != nil || at.Day() != 5 {
 		t.Errorf("lockout = %v, %v", at, err)
 	}
-	if g, err := c.WvWGuilds(ctx); err != nil || g["001D8557-12B6-4F6C-93FB-452529808948"] != "11009" {
+	if g, err := c.WvWGuilds(ctx, NA); err != nil || g["001D8557-12B6-4F6C-93FB-452529808948"] != "11009" {
 		t.Errorf("guilds = %v, %v", g, err)
+	}
+
+	if m, err := c.WvWMatches(ctx, EU); err != nil || len(m) != 1 || m[0].ID != "2-1" {
+		t.Errorf("EU matches = %+v, %v", m, err)
+	}
+	if at, err := c.WvWTimer(ctx, EU, "lockout"); err != nil || at.Day() != 6 {
+		t.Errorf("EU lockout = %v, %v", at, err)
+	}
+	if g, err := c.WvWGuilds(ctx, EU); err != nil || g["G"] != "12001" {
+		t.Errorf("EU guilds = %v, %v", g, err)
+	}
+	if _, err := c.WvWTimer(ctx, EU, "teamAssignment"); err == nil {
+		t.Error("a timer without the region should be an error")
+	}
+}
+
+func TestParseRegion(t *testing.T) {
+	for in, want := range map[string]Region{"na": NA, "EU": EU, "": "", "asia": ""} {
+		if got, err := ParseRegion(in); got != want || (err == nil) != (want != "") {
+			t.Errorf("ParseRegion(%q) = %q, %v", in, got, err)
+		}
 	}
 }

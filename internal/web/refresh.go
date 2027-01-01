@@ -155,7 +155,7 @@ func (s *Server) maybeRefreshWeek(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		week, accountErr, err := wvw.RefreshWeek(ctx, s.api, prev, start)
+		week, accountErr, err := wvw.RefreshWeek(ctx, s.api, s.region, prev, start)
 		if err == nil {
 			err = s.store.SaveWvWWeek(ctx, week)
 		}
@@ -190,7 +190,7 @@ func (s *Server) maybeRefreshSeason(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		season, base, err := wvw.RefreshSeason(ctx, s.api, week.Guild, base, start)
+		season, base, err := wvw.RefreshSeason(ctx, s.api, s.region, week.Guild, base, start)
 		if err == nil {
 			err = s.store.SaveWvWSeason(ctx, season, base)
 		}

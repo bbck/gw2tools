@@ -17,11 +17,13 @@ type fakeAPI struct {
 	guilds          map[string]string
 }
 
-func (f fakeAPI) WvWMatches(context.Context) ([]gw2.WvWMatch, error) { return f.matches, nil }
-func (f fakeAPI) WvWGuilds(context.Context) (map[string]string, error) {
+func (f fakeAPI) WvWMatches(context.Context, gw2.Region) ([]gw2.WvWMatch, error) {
+	return f.matches, nil
+}
+func (f fakeAPI) WvWGuilds(context.Context, gw2.Region) (map[string]string, error) {
 	return f.guilds, nil
 }
-func (f fakeAPI) WvWTimer(_ context.Context, name string) (time.Time, error) {
+func (f fakeAPI) WvWTimer(_ context.Context, _ gw2.Region, name string) (time.Time, error) {
 	if name == "lockout" {
 		return f.lockout, nil
 	}
@@ -132,7 +134,7 @@ func TestSeasonListing(t *testing.T) {
 		t.Helper()
 		var s Season
 		var err error
-		s, base, err = RefreshSeason(ctx, api, "a", base, now)
+		s, base, err = RefreshSeason(ctx, api, gw2.NA, "a", base, now)
 		if err != nil || s.Listing != listing || s.GuildTeam != team {
 			t.Errorf("%s: %+v, %v; want %s and team %d", name, s, err, listing, team)
 		}
@@ -160,7 +162,7 @@ func TestRefreshWeekRejectsBadMatches(t *testing.T) {
 		"bad id":  {{ID: "x"}},
 		"no team": {{ID: "1-1", AllWorlds: map[string][]int{"green": {1001}}}},
 	} {
-		if _, _, err := RefreshWeek(context.Background(), fakeAPI{matches: m}, Week{}, time.Now()); err == nil {
+		if _, _, err := RefreshWeek(context.Background(), fakeAPI{matches: m}, gw2.NA, Week{}, time.Now()); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}

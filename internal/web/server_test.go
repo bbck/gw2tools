@@ -108,7 +108,7 @@ func (f *fakeAPI) Listings(_ context.Context, ids []int) ([]gw2.Listing, error) 
 }
 
 // WvWMatches has two tiers whose week ends 3 hours after the test clock starts.
-func (f *fakeAPI) WvWMatches(context.Context) ([]gw2.WvWMatch, error) {
+func (f *fakeAPI) WvWMatches(_ context.Context, region gw2.Region) ([]gw2.WvWMatch, error) {
 	f.matchCalls++
 	match := func(id string, green, blue, red int) gw2.WvWMatch {
 		return gw2.WvWMatch{
@@ -120,19 +120,22 @@ func (f *fakeAPI) WvWMatches(context.Context) ([]gw2.WvWMatch, error) {
 			Deaths:        map[string]int{"green": 26965, "blue": 10},
 		}
 	}
+	if region == gw2.EU {
+		return []gw2.WvWMatch{match("2-1", 12001, 12002, 12003)}, nil
+	}
 	return []gw2.WvWMatch{match("1-2", 11004, 11005, 11006), match("1-1", 11001, 11002, 11003)}, nil
 }
 
 func (f *fakeAPI) AccountWvW(context.Context) (gw2.AccountWvW, error) { return f.account, f.accountErr }
 
-func (f *fakeAPI) WvWTimer(_ context.Context, name string) (time.Time, error) {
+func (f *fakeAPI) WvWTimer(_ context.Context, _ gw2.Region, name string) (time.Time, error) {
 	if name == "lockout" {
 		return f.relink.Add(-4 * 24 * time.Hour), nil
 	}
 	return f.relink, nil
 }
 
-func (f *fakeAPI) WvWGuilds(context.Context) (map[string]string, error) {
+func (f *fakeAPI) WvWGuilds(context.Context, gw2.Region) (map[string]string, error) {
 	f.guildCalls++
 	return f.guilds, nil
 }
@@ -192,7 +195,7 @@ func newTestServer(t *testing.T, st *store.Store) (*Server, *fakeAPI, *clock) {
 		guilds:  map[string]string{"G1": "11004", "G2": "11001"},
 		relink:  time.Unix(1_800_000_000, 0).Add(7*24*time.Hour + 3*time.Hour),
 	}
-	srv, err := New(st, api, api, slog.New(slog.DiscardHandler), Intervals{})
+	srv, err := New(st, api, api, slog.New(slog.DiscardHandler), Intervals{}, gw2.NA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +408,7 @@ func TestIntervalsHaveMinimums(t *testing.T) {
 	if iv := srv.Intervals(); iv.Orders != time.Minute || iv.Prices != time.Hour {
 		t.Errorf("intervals = %+v", iv)
 	}
-	srv, err := New(srv.store, &fakeAPI{}, &fakeAPI{}, srv.log, Intervals{Orders: 5 * time.Minute, Prices: 2 * time.Hour})
+	srv, err := New(srv.store, &fakeAPI{}, &fakeAPI{}, srv.log, Intervals{Orders: 5 * time.Minute, Prices: 2 * time.Hour}, gw2.NA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +808,7 @@ func TestWvWPage(t *testing.T) {
 		`title="42,111 kills, 26,965 deaths">1.56<`, ">0.50<",
 		`0 deaths"><span class="none">—</span>`,
 		"in 7 days 3h", "in 3h 0m",
-		"Not out yet", "lock in 3 days 3h",
+		"Not out yet", "Typically 3 days before next relink",
 	)
 	if strings.Index(body, "Moogooloo") > strings.LastIndex(body, "Yohlon Haven") {
 		t.Error("tier 1 should come first")
@@ -839,6 +842,47 @@ func TestWvWPageInTheLastWeek(t *testing.T) {
 	}
 	if !strings.Contains(body, "No WvW guild found") {
 		t.Error("page should say the guild is missing")
+	}
+}
+
+// Restarting with another region drops the old one's matchups and fetches at once.
+func TestWvWRegionChange(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t, false)
+	srv, api, clk := newTestServer(t, st)
+	if err := srv.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restart := func(region gw2.Region) {
+		t.Helper()
+		var err error
+		if srv, err = New(st, api, api, srv.log, Intervals{}, region); err != nil {
+			t.Fatal(err)
+		}
+		srv.now = clk.now
+	}
+	restart(gw2.NA)
+	if _, body := get(t, srv.Handler(), "/wvw"); !strings.Contains(body, "North America<") || !strings.Contains(body, "Moogooloo") {
+		t.Error("restarting with the same region should keep its matchups")
+	}
+	restart(gw2.EU)
+	if _, body := get(t, srv.Handler(), "/wvw"); !strings.Contains(body, "No matchups yet.") {
+		t.Error("the old region's matchups should be gone")
+	}
+	if err := srv.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if api.matchCalls != 2 || api.guildCalls != 2 {
+		t.Errorf("matches fetched %d times and guilds %d, want 2 each", api.matchCalls, api.guildCalls)
+	}
+	_, body := get(t, srv.Handler(), "/wvw")
+	for _, want := range []string{"Europe<", "Skrittsburgh", "Not in a European matchup"} { // the account is in NA
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "Moogooloo") {
+		t.Error("page still shows a North American team")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,6 +39,14 @@ func TestServeStopsCleanly(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not stop")
+	}
+}
+
+func TestServeRejectsUnknownRegion(t *testing.T) {
+	t.Setenv("GW2TOOLS_WVW_REGION", "asia")
+	err := serve(context.Background(), slog.New(slog.DiscardHandler), []string{"-db", filepath.Join(t.TempDir(), "serve.db")})
+	if err == nil || !strings.Contains(err.Error(), "asia") {
+		t.Fatalf("serve returned %v", err)
 	}
 }
 

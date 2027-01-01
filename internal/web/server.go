@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bbck/gw2tools/internal/gw2"
 	"github.com/bbck/gw2tools/internal/store"
 	"github.com/bbck/gw2tools/internal/wardrobe"
 	"github.com/bbck/gw2tools/internal/wvw"
@@ -69,6 +70,7 @@ type Server struct {
 	tmpl      *template.Template
 	now       func() time.Time
 	intervals Intervals
+	region    gw2.Region // the WvW region
 
 	mu      sync.Mutex // serialises refreshes, should Tick ever be called concurrently
 	pricing atomic.Bool
@@ -78,12 +80,17 @@ type Server struct {
 	catalogSeed time.Time
 }
 
-func New(st *store.Store, api API, chest ChestSource, log *slog.Logger, iv Intervals) (*Server, error) {
+// New returns a server for the store's data. Stored WvW data for a region other than
+// region is dropped.
+func New(st *store.Store, api API, chest ChestSource, log *slog.Logger, iv Intervals, region gw2.Region) (*Server, error) {
 	tmpl, err := template.New("").Funcs(funcs).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}
-	return &Server{store: st, api: api, chest: chest, log: log, tmpl: tmpl, now: time.Now, intervals: iv.clamp()}, nil
+	if err := st.UseWvWRegion(context.Background(), region); err != nil {
+		return nil, err
+	}
+	return &Server{store: st, api: api, chest: chest, log: log, tmpl: tmpl, now: time.Now, intervals: iv.clamp(), region: region}, nil
 }
 
 func (s *Server) Intervals() Intervals { return s.intervals }
@@ -227,8 +234,9 @@ func (s *Server) wvw(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, "wvw.html", struct {
 		page
-		WvWAt time.Time
-	}{page{pageState: ps, View: wvw.BuildView(week, season, ps.Now)}, week.At})
+		WvWAt  time.Time
+		Region gw2.Region
+	}{page{pageState: ps, View: wvw.BuildView(week, season, ps.Now)}, week.At, s.region})
 }
 
 // limitParam is the page's "Show" choice, from ?n=.

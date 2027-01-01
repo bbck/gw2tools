@@ -1,6 +1,6 @@
 {{template "head" .}}
 <section class="toolbar">
-  <h1>WvW Matchups <span class="type">North America</span></h1>
+  <h1>WvW Matchups <span class="type">{{.Region.Name}}</span></h1>
   <div class="meta">
     <span>Updated <time datetime="{{datetime .WvWAt}}">{{ago .WvWAt .Now}}</time></span>
   </div>
@@ -15,13 +15,13 @@
     <dt>Current link</dt>
     <dd>{{if .Team}}<strong>{{.Team}}</strong>{{else}}Unknown{{end}}</dd>
     {{with .Mine}}<dd class="type">{{template "side" .Color}} Tier {{$.View.MineTier}}, place {{.Place}}{{if not $.View.LastWeek}}, {{template "move" .}}{{end}}</dd>
-    {{else}}{{if and .Team .Tiers}}<dd class="type">Not in a North American matchup</dd>{{end}}{{end}}
+    {{else}}{{if and .Team .Tiers}}<dd class="type">Not in a {{$.Region.Adjective}} matchup</dd>{{end}}{{end}}
   </div>
   <div>
     <dt>Next link</dt>
     {{if eq .Upcoming "change"}}<dd><strong>{{.GuildTeam}}</strong></dd><dd class="type">Changing from {{.Team}}</dd>
     {{else if eq .Upcoming "same"}}<dd><strong>{{.GuildTeam}}</strong></dd><dd class="type">No change</dd>
-    {{else if eq .Upcoming "pending"}}<dd>Not out yet</dd><dd class="type">New links usually show up a few days before the relink{{if not .Lockout.IsZero}}, after guild choices lock {{days .Lockout $now}}{{end}}</dd>
+    {{else if eq .Upcoming "pending"}}<dd>Not out yet</dd><dd class="type">Typically 3 days before next relink</dd>
     {{else if eq .Upcoming "unlisted"}}<dd>Not assigned</dd><dd class="type">The new links are out, but your WvW guild isn't in them</dd>
     {{else if eq .Upcoming "unclear"}}<dd>Unclear</dd><dd class="type">{{if .GuildTeam}}Your WvW guild is listed on {{.GuildTeam}}{{else}}Your WvW guild isn't listed{{end}}, but gw2tools first read the list after guild choices locked, so it may be the old or the new one</dd>
     {{else if eq .Upcoming "no-guild"}}<dd>Unknown</dd><dd class="type">No WvW guild found: choose one in game, and check the API key has the <code>wvw</code> permission</dd>

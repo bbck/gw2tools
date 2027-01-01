@@ -76,8 +76,13 @@ func serve(ctx context.Context, log *slog.Logger, args []string) error {
 	ordersEvery := fs.Duration("orders-interval", durEnv("GW2TOOLS_ORDERS_INTERVAL", web.MinOrdersInterval), "how often to refresh unlocks and buy orders, at least 1m (GW2TOOLS_ORDERS_INTERVAL)")
 	wikiURL := fs.String("wiki-url", env("GW2TOOLS_WIKI_URL", wiki.DefaultBaseURL), "GW2 wiki base URL, checked daily after midnight UTC for the Black Lion Chest sets (GW2TOOLS_WIKI_URL)")
 	pricesEvery := fs.Duration("prices-interval", durEnv("GW2TOOLS_PRICES_INTERVAL", web.MinPricesInterval), "how often to refresh candidate item prices, at least 1h (GW2TOOLS_PRICES_INTERVAL)")
+	wvwRegion := fs.String("wvw-region", env("GW2TOOLS_WVW_REGION", string(gw2.NA)), "WvW region to track, na or eu (GW2TOOLS_WVW_REGION)")
 	fs.Parse(args)
 
+	region, err := gw2.ParseRegion(*wvwRegion)
+	if err != nil {
+		return err
+	}
 	key := os.Getenv("GW2_API_KEY")
 	if key == "" {
 		log.Warn("GW2_API_KEY is not set; refreshes will fail until it is")
@@ -88,7 +93,7 @@ func serve(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	defer st.Close()
 
-	srv, err := web.New(st, gw2.New(*apiURL, key), wiki.New(*wikiURL), log, web.Intervals{Orders: *ordersEvery, Prices: *pricesEvery})
+	srv, err := web.New(st, gw2.New(*apiURL, key), wiki.New(*wikiURL), log, web.Intervals{Orders: *ordersEvery, Prices: *pricesEvery}, region)
 	if err != nil {
 		return err
 	}
@@ -108,7 +113,7 @@ func serve(ctx context.Context, log *slog.Logger, args []string) error {
 		hs.Shutdown(shutdown)
 	})
 	iv := srv.Intervals()
-	log.Info("listening", "addr", *addr, "db", *db, "orders_interval", iv.Orders, "prices_interval", iv.Prices)
+	log.Info("listening", "addr", *addr, "db", *db, "orders_interval", iv.Orders, "prices_interval", iv.Prices, "wvw_region", region)
 	err = hs.ListenAndServe()
 	cancel()
 	wg.Wait() // drains HTTP requests and lets an in-progress refresh finish its write

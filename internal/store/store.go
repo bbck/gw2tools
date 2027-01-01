@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bbck/gw2tools/internal/gw2"
 	"github.com/bbck/gw2tools/internal/wardrobe"
 	"github.com/bbck/gw2tools/internal/wvw"
 
@@ -31,6 +32,7 @@ const (
 	metaWvWWeek    = "wvw_week"     // JSON wvw.Week
 	metaWvWSeason  = "wvw_season"   // JSON wvw.Season
 	metaWvWBase    = "wvw_baseline" // JSON wvw.Baseline
+	metaWvWRegion  = "wvw_region"   // the region the WvW data is for; NA if missing
 	upsertMetaSQL  = "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
 	upsertPriceSQL = `INSERT INTO prices
 		(item_id, buy_price, buy_quantity, sell_price, sell_quantity, top_buy_quantity, updated_at)
@@ -416,6 +418,33 @@ func (s *Store) SaveChestSets(ctx context.Context, names []string) error {
 		return err
 	}
 	return setMeta(ctx, s.db, metaChestSets, string(b))
+}
+
+// UseWvWRegion sets the region the WvW data is for. If that is a change, the old
+// region's data is dropped, along with its refresh attempts and errors, so the new
+// region's is fetched on the next tick.
+func (s *Store) UseWvWRegion(ctx context.Context, region gw2.Region) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		old, err := metaValue(ctx, tx, metaWvWRegion)
+		if err != nil {
+			return err
+		}
+		if old == "" {
+			old = string(gw2.NA) // from before the region could be chosen
+		}
+		if old != string(region) {
+			keys := []string{metaWvWWeek, metaWvWSeason, metaWvWBase}
+			for _, job := range []Job{JobWvW, JobSeason} {
+				keys = append(keys, string(job)+"_attempted_at", string(job)+"_error")
+			}
+			for _, key := range keys {
+				if err := deleteMeta(ctx, tx, key); err != nil {
+					return err
+				}
+			}
+		}
+		return setMeta(ctx, tx, metaWvWRegion, string(region))
+	})
 }
 
 // SaveWvWWeek records the current WvW matchups.

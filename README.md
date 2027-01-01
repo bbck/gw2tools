@@ -20,6 +20,8 @@ mise run build
 GW2_API_KEY=your-key ./bin/gw2tools serve
 ```
 
+Use `GW2TOOLS_WVW_REGION=eu` for WvW EU matchups.
+
 ## Credits
 
 - Guaranteed wardrobe unlock data comes from immortius' [Wardrobe Unlock Analyser](https://github.com/immortius/gw2-wardrobe-unlock)
